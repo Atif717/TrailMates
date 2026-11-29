@@ -1,0 +1,73 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['createdAt']) && newData.child('createdAt').isNumber()"
+      }
+    },
+    "inviteCodes": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((newData.exists() && !data.exists() && root.child('teams').child(newData.val()).child('leaderId').val() === auth.uid) || (!newData.exists() && data.exists() && root.child('teams').child(data.val()).child('leaderId').val() === auth.uid))",
+        ".validate": "newData.isString()"
+      }
+    },
+    "userTeams": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "teams": {
+      "$teamId": {
+        ".read": "auth != null && data.child('members').child(auth.uid).exists()",
+        ".write": "auth != null && ((!data.exists() && newData.child('leaderId').val() === auth.uid && newData.child('memberCount').val() === 1 && newData.child('maxMembers').val() === 10) || data.child('leaderId').val() === auth.uid || (data.exists() && !data.child('members').child(auth.uid).exists() && data.child('memberCount').val() < data.child('maxMembers').val() && newData.child('memberCount').val() === data.child('memberCount').val() + 1 && newData.child('members').child(auth.uid).child('role').val() === 'member' && newData.child('members').child(auth.uid).child('inviteCodeUsed').val() === data.child('inviteCode').val() && root.child('inviteCodes').child(data.child('inviteCode').val()).val() === $teamId) || (data.child('members').child(auth.uid).exists() && !newData.child('members').child(auth.uid).exists() && newData.child('memberCount').val() === data.child('memberCount').val() - 1))",
+        ".validate": "!data.exists() || data.child('leaderId').val() === auth.uid || (newData.child('leaderId').val() === data.child('leaderId').val() && newData.child('name').val() === data.child('name').val() && newData.child('destination').val() === data.child('destination').val() && newData.child('inviteCode').val() === data.child('inviteCode').val() && newData.child('createdAt').val() === data.child('createdAt').val() && newData.child('maxMembers').val() === data.child('maxMembers').val() && newData.child('separationThreshold').val() === data.child('separationThreshold').val() && newData.child('meetingPoint').val() === data.child('meetingPoint').val() && ((newData.child('memberCount').val() === data.child('memberCount').val() + 1 && !data.child('members').child(auth.uid).exists() && newData.child('members').child(auth.uid).exists()) || (newData.child('memberCount').val() === data.child('memberCount').val() - 1 && data.child('members').child(auth.uid).exists() && !newData.child('members').child(auth.uid).exists())))",
+        "memberCount": {
+          ".read": "auth != null",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= newData.parent().child('maxMembers').val()"
+        },
+        "maxMembers": {
+          ".read": "auth != null"
+        },
+        "members": {
+          "$uid": {
+            ".write": "auth != null && (root.child('teams').child($teamId).child('leaderId').val() === auth.uid || (auth.uid === $uid && data.exists() && !newData.exists()) || (auth.uid === $uid && !data.exists() && newData.child('role').val() === 'member' && newData.child('inviteCodeUsed').val() === root.child('teams').child($teamId).child('inviteCode').val() && root.child('inviteCodes').child(newData.child('inviteCodeUsed').val()).val() === $teamId) || (!root.child('teams').child($teamId).exists() && auth.uid === $uid && newData.parent().parent().child('leaderId').val() === auth.uid && newData.child('role').val() === 'leader'))",
+            ".validate": "root.child('teams').child($teamId).child('leaderId').val() === auth.uid || (!root.child('teams').child($teamId).exists() && newData.parent().parent().child('leaderId').val() === auth.uid && $uid === auth.uid && newData.child('role').val() === 'leader') || (auth.uid === $uid && !data.exists() && newData.child('role').val() === 'member' && newData.child('inviteCodeUsed').val() === root.child('teams').child($teamId).child('inviteCode').val() && root.child('inviteCodes').child(newData.child('inviteCodeUsed').val()).val() === $teamId) || (data.exists() && !newData.exists() && auth.uid === $uid)"
+          }
+        }
+      }
+    },
+    "teamLocations": {
+      "$teamId": {
+        ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || (newData.hasChildren(['latitude', 'longitude', 'accuracy', 'updatedAt', 'sharing']) && newData.child('latitude').isNumber() && newData.child('longitude').isNumber() && newData.child('accuracy').isNumber() && newData.child('updatedAt').isNumber() && newData.child('sharing').isBoolean())"
+        }
+      }
+    },
+    "teamAlerts": {
+      "$teamId": {
+        ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+        "$alertId": {
+          ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+          ".validate": "(newData.child('type').val() === 'SOS' && newData.child('status').val() === 'active' && newData.child('userId').val() === auth.uid && newData.child('createdAt').isNumber()) || (newData.child('type').val() === 'SOS' && newData.child('status').val() === 'acknowledged' && newData.child('acknowledgedBy').val() === auth.uid && newData.child('createdAt').isNumber())"
+        }
+      }
+    },
+    "checkIns": {
+      "$teamId": {
+        ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || (newData.child('status').val().matches(/^(safe|not_checked_in)$/) && newData.child('updatedAt').isNumber())"
+        }
+      }
+    }
+  }
+}
