@@ -8,8 +8,8 @@ export async function sendSos(teamId, user, location) {
       type: 'SOS',
       userId: user.uid,
       displayName: user.displayName,
-      latitude: location?.latitude || null,
-      longitude: location?.longitude || null,
+      latitude: Number.isFinite(location?.latitude) ? location.latitude : null,
+      longitude: Number.isFinite(location?.longitude) ? location.longitude : null,
       createdAt: Date.now(),
       status: 'active'
     }

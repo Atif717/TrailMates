@@ -1,7 +1,7 @@
 import 'leaflet/dist/leaflet.css';
 import './style.css';
 import { onAuthStateChanged, signOut as firebaseSignOut } from 'firebase/auth';
-import { get, ref } from 'firebase/database';
+import { get, ref, update } from 'firebase/database';
 import { isFirebaseConfigured, auth, database } from './firebase.js';
 import { ensureAnonymousUser, getOrCreateProfile, saveDisplayName } from './auth.js';
 import { createTeam, joinTeam, listenToTeam, listenToLocations, listenToCheckIns, leaveTeam } from './teams.js';
@@ -9,8 +9,9 @@ import { formatDistance, getLocationFreshness, haversineDistance, startLocationS
 import { createMap, markerIcon, meetingIcon } from './map.js';
 import { sendSos, listenToAlerts, acknowledgeAlert, setCheckIn, setMeetingPoint } from './safety.js';
 import { checkpointModal, dashboardSkeleton, escapeHtml, formScreen, landingScreen, lobbyScreen, logo, settingsModal, setupScreen, signedOutScreen, toast } from './ui.js';
-import { createCheckpoint, listenToCheckpoints, listenToCheckpointClaims, listenToMapPings, listenToTeamPhotos, MAP_PINGS, claimCheckpoint, sendMapPing, uploadTeamPhoto } from './adventure.js';
+import { createCheckpoint, listenToCheckpoints, listenToCheckpointClaims, listenToMapPings, listenToPhotoQuestSubmissions, listenToTeamPhotos, MAP_PINGS, claimCheckpoint, recordPhotoQuestSubmission, sendMapPing, uploadTeamPhoto } from './adventure.js';
 import { getMemberProgress } from './gamification.js';
+import { getDailyPhotoQuest, PHOTO_QUEST_PROMPTS } from './photo-quest.js';
 import { startManhunt } from './manhunt.js';
 import { notifyTeamActivity, requestTeamNotifications } from './notifications.js';
 
@@ -26,6 +27,8 @@ const state = {
   map: null,
   markers: {},
   meetingMarker: null,
+  meetingPointSignature: null,
+  hasFittedCrewBounds: false,
   sharing: false,
   watchId: null,
   currentLocation: null,
@@ -33,6 +36,12 @@ const state = {
   checkpointClaims: {},
   pings: [],
   photos: [],
+  photoQuest: null,
+  photoQuestSubmissions: {},
+  pendingQuestSubmission: null,
+  pendingPhotoQuest: null,
+  photoQuestUnsubscribe: null,
+  photoQuestTimer: null,
   seenPingIds: new Set(),
   seenPhotoIds: new Set(),
   seenAlertIds: new Set(),
@@ -66,6 +75,62 @@ function clearListeners() {
     clearInterval(state.pingExpiryTimer);
     state.pingExpiryTimer = null;
   }
+  if (state.photoQuestTimer !== null) {
+    clearTimeout(state.photoQuestTimer);
+    state.photoQuestTimer = null;
+  }
+  state.photoQuestUnsubscribe = null;
+}
+
+function subscribeToPhotoQuest() {
+  const quest = state.photoQuest;
+  if (!quest) return;
+  const unsubscribe = listenToPhotoQuestSubmissions(
+    state.team.id,
+    quest.day,
+    (submissions) => {
+      state.photoQuestSubmissions = submissions;
+      renderPhotoQuest();
+    },
+    (error) => {
+      const permissionDenied = error.code === 'PERMISSION_DENIED' ||
+        /permission_denied|permission denied/i.test(error.message || '');
+      const detail = permissionDenied
+        ? 'Confirm this account is still a team member and deploy the latest database.rules.json with team-member read access to photoQuestSubmissions.'
+        : error.message;
+      toast(`Could not load today's photo quest: ${detail}`, 'error');
+    }
+  );
+  state.photoQuestUnsubscribe = unsubscribe;
+  state.unsubscribe.push(unsubscribe);
+}
+
+function schedulePhotoQuestRollover() {
+  if (state.photoQuestTimer !== null) clearTimeout(state.photoQuestTimer);
+  const now = new Date();
+  const nextUtcDay = new Date(Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+    0,
+    0,
+    1
+  ));
+  state.photoQuestTimer = window.setTimeout(() => {
+    if (state.screen !== 'dashboard' || !state.team) return;
+    const nextQuest = getDailyPhotoQuest(state.team.id);
+    if (nextQuest.day !== state.photoQuest?.day) {
+      state.photoQuest = nextQuest;
+      state.photoQuestSubmissions = {};
+      if (state.pendingQuestSubmission?.quest.day !== nextQuest.day) {
+        state.pendingQuestSubmission = null;
+      }
+      state.photoQuestUnsubscribe?.();
+      subscribeToPhotoQuest();
+      renderPhotoQuest();
+    }
+    schedulePhotoQuestRollover();
+  }, Math.max(1000, nextUtcDay.getTime() - Date.now()));
 }
 
 function route(screen) {
@@ -84,6 +149,7 @@ function bindCommonNavigation() {
   document.getElementById('profile-form')?.addEventListener('submit', handleProfile);
   document.getElementById('create-form')?.addEventListener('submit', handleCreate);
   document.getElementById('join-form')?.addEventListener('submit', handleJoin);
+  document.getElementById('sign-out')?.addEventListener('click', signOutCurrentUser);
   document.querySelectorAll('#copy-code').forEach((button) => button.addEventListener('click', copyInviteCode));
 }
 
@@ -136,21 +202,24 @@ async function handleJoin(event) {
 function openLobby(team) {
   state.team = team;
   render(lobbyScreen(team));
-  bindCommonNavigation();
+  bindLobbyActions();
   const unsubscribe = listenToTeam(team.id, (updated) => {
     if (!updated) return;
     state.team = updated;
     const lobbyVisible = document.querySelector('.lobby-shell');
     if (lobbyVisible) {
       render(lobbyScreen(updated));
-      bindCommonNavigation();
-      document.getElementById('start-adventure')?.addEventListener('click', openDashboard);
+      bindLobbyActions();
     }
   });
   state.unsubscribe.push(unsubscribe);
+}
+
+function bindLobbyActions() {
+  bindCommonNavigation();
   document.getElementById('start-adventure')?.addEventListener('click', openDashboard);
   document.getElementById('settings-button')?.addEventListener('click', openSettings);
-  document.getElementById('copy-code')?.addEventListener('click', copyInviteCode);
+  document.getElementById('leave-team-lobby')?.addEventListener('click', handleLeaveTeam);
 }
 
 function openDashboard() {
@@ -161,8 +230,23 @@ function openDashboard() {
   state.hasInitialPingSnapshot = false;
   state.hasInitialPhotoSnapshot = false;
   state.hasInitialAlertSnapshot = false;
+  state.locations = {};
+  state.checkIns = {};
+  state.alerts = [];
+  state.checkpoints = [];
+  state.checkpointClaims = {};
+  state.pings = [];
   state.photos = [];
+  state.photoQuest = getDailyPhotoQuest(state.team.id);
+  state.photoQuestSubmissions = {};
+  state.pendingPhotoQuest = null;
   state.screen = 'dashboard';
+  state.markers = {};
+  state.meetingMarker = null;
+  state.meetingPointSignature = null;
+  state.hasFittedCrewBounds = false;
+  state.checkpointMarkers = {};
+  state.pingMarkers = {};
   render(dashboardSkeleton(state.team, state.user.uid));
   bindDashboard();
   state.map = createMap('map');
@@ -172,6 +256,9 @@ function openDashboard() {
   state.unsubscribe.push(listenToTeam(state.team.id, (team) => {
     if (!team) return;
     state.team = team;
+    renderMarkers();
+    renderMeetingPoint();
+    renderPhotoQuest();
   }));
   state.unsubscribe.push(listenToLocations(state.team.id, (locations) => {
     state.locations = locations;
@@ -247,10 +334,14 @@ function openDashboard() {
     trimSeenIds(state.seenPhotoIds);
     state.photos = photos;
     renderTeamPhotos(photos);
+    renderPhotoQuest();
   }, (error) => toast(`Could not load team photos: ${error.message}`, 'error')));
+  subscribeToPhotoQuest();
+  schedulePhotoQuestRollover();
   renderCrew();
   renderMeetingPoint();
   renderProgress();
+  renderPhotoQuest();
 }
 
 function bindDashboard() {
@@ -263,12 +354,31 @@ function bindDashboard() {
   document.getElementById('sos-button')?.addEventListener('click', handleSos);
   const photoInput = document.getElementById('trail-photo-input');
   document.querySelector('[data-ping-camera]')?.addEventListener('click', () => {
+    state.pendingPhotoQuest = null;
     void openPhotoCamera(photoInput);
+  });
+  document.getElementById('photo-quest')?.addEventListener('click', (event) => {
+    const retryButton = event.target.closest('[data-photo-quest-retry]');
+    if (retryButton) {
+      void retryPendingPhotoQuestSubmission();
+      return;
+    }
+    const button = event.target.closest('[data-photo-quest]');
+    if (!button || button.disabled) return;
+    const quest = state.photoQuest;
+    if (!quest) return;
+    state.pendingPhotoQuest = quest;
+    void openPhotoCamera(photoInput, quest);
   });
   photoInput?.addEventListener('change', async (event) => {
     const [file] = event.currentTarget.files || [];
-    if (!file) return;
-    await shareTeamPhoto(file);
+    if (!file) {
+      state.pendingPhotoQuest = null;
+      return;
+    }
+    const quest = state.pendingPhotoQuest;
+    state.pendingPhotoQuest = null;
+    await shareTeamPhoto(file, quest);
     event.currentTarget.value = '';
   });
   document.getElementById('add-checkpoint')?.addEventListener('click', () => {
@@ -732,21 +842,108 @@ function renderTeamPhotos(photos) {
       hour: 'numeric',
       minute: '2-digit'
     });
+    const questPrompt = PHOTO_QUEST_PROMPTS.find((prompt) => prompt.id === photo.questPromptId);
+    const questLabel = questPrompt
+      ? `<small class="photo-quest-tag">📸 Quest · ${escapeHtml(questPrompt.title)}</small>`
+      : '';
     return `<article class="photo-card">
       <img src="${escapeHtml(photo.imageData || photo.imageUrl)}" alt="Trail photo shared by ${escapeHtml(photo.displayName)}" loading="lazy" />
       <div><strong>${escapeHtml(photo.displayName)}</strong><small>${escapeHtml(timestamp)}</small>
+        ${questLabel}
         <button class="photo-download" type="button" data-download-photo="${escapeHtml(photo.id)}">⬇ Download photo</button>
       </div>
     </article>`;
   }).join('') || '<p class="empty-note">No trail photos yet. Share the first one with your crew.</p>';
 }
 
-async function openPhotoCamera(fileInput) {
+function renderPhotoQuest() {
+  const content = document.getElementById('photo-quest-content');
+  const quest = state.photoQuest;
+  if (!content || !quest) return;
+  const members = state.team?.members || {};
+  const target = Math.min(3, Math.max(1, Object.keys(members).length));
+  const contributors = Object.entries(state.photoQuestSubmissions || {}).filter(([uid, submission]) =>
+    Boolean(members[uid]) && submission?.userId === uid && submission.promptId === quest.promptId
+  );
+  const contributedByUser = contributors.some(([uid]) => uid === state.user?.uid);
+  const pendingPhoto = getPendingPhotoQuestPhoto(quest);
+  const hasPendingPhoto = Boolean(pendingPhoto) && !contributedByUser;
+  const complete = contributors.length >= target;
+  const names = contributors.slice(0, target).map(([uid]) =>
+    escapeHtml(members[uid]?.displayName || 'Explorer')
+  ).join(', ');
+  content.innerHTML = `<div class="photo-quest-heading"><strong>Today's crew photo quest</strong><span>${complete ? 'Complete' : 'Co-op'}</span></div>
+    <h3>${escapeHtml(quest.title)}</h3>
+    <p>${escapeHtml(quest.instruction)}</p>
+    <div class="photo-quest-progress"><strong>${Math.min(contributors.length, target)} / ${target}</strong><span>${complete ? 'Crew quest complete!' : 'different teammates have shared a quest photo'}</span></div>
+    <small class="photo-quest-contributors">${names || 'Your crew has not submitted a quest photo yet.'}</small>
+    ${hasPendingPhoto && !contributedByUser ? '<small class="photo-quest-contributors">Your photo is already shared; retry saving its quest progress.</small><button class="small-action" type="button" data-photo-quest-retry>Retry quest progress</button>' : ''}
+    <button class="small-action" type="button" data-photo-quest ${contributedByUser || hasPendingPhoto ? 'disabled' : ''}>${contributedByUser ? 'You submitted today' : hasPendingPhoto ? 'Photo shared · progress pending' : 'Take today’s quest photo'}</button>
+    <small class="photo-quest-safety">Use the camera to submit a compressed photo. Avoid faces, private property, and unsafe locations.</small>`;
+}
+
+function getPendingPhotoQuestPhoto(quest) {
+  const pending = state.pendingQuestSubmission;
+  if (pending?.teamId === state.team?.id && pending.quest.day === quest.day &&
+    pending.quest.promptId === quest.promptId && pending.photo.userId === state.user?.uid) {
+    return pending.photo;
+  }
+  return state.photos.find((photo) => photo.userId === state.user?.uid &&
+    photo.questDay === quest.day && photo.questPromptId === quest.promptId);
+}
+
+function markPhotoQuestSubmitted(quest, photo) {
+  const uid = state.user.uid;
+  state.photoQuestSubmissions = {
+    ...state.photoQuestSubmissions,
+    [uid]: {
+      userId: uid,
+      photoId: photo.id,
+      promptId: quest.promptId,
+      submittedAt: Date.now()
+    }
+  };
+}
+
+function photoQuestSubmissionError(error) {
+  const message = error?.message || 'Unknown Firebase error';
+  const permissionDenied = error?.code === 'PERMISSION_DENIED' ||
+    /PERMISSION_DENIED|permission denied/i.test(message);
+  return permissionDenied
+    ? `Firebase denied quest progress. Check that the Photo Quest rules in database.rules.json are deployed to trailmates-app. Details: ${message}`
+    : `Quest progress could not be saved: ${message}`;
+}
+
+async function retryPendingPhotoQuestSubmission() {
+  const quest = state.photoQuest;
+  const photo = quest && getPendingPhotoQuestPhoto(quest);
+  if (!photo || state.photoQuestSubmissions?.[state.user?.uid]?.promptId === quest.promptId) return;
+  const button = document.querySelector('[data-photo-quest-retry]');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Saving quest progress…';
+  }
+  try {
+    await recordPhotoQuestSubmission(state.team.id, { uid: state.user.uid }, quest, photo);
+    if (state.pendingQuestSubmission?.photo.id === photo.id) {
+      state.pendingQuestSubmission = null;
+    }
+    markPhotoQuestSubmitted(quest, photo);
+    toast('Quest photo shared with your crew');
+  } catch (error) {
+    toast(photoQuestSubmissionError(error), 'error');
+  } finally {
+    renderPhotoQuest();
+  }
+}
+
+async function openPhotoCamera(fileInput, quest = null) {
+  const cameraButton = document.querySelector(quest ? '[data-photo-quest]' : '[data-ping-camera]');
   if (!navigator.mediaDevices?.getUserMedia) {
+    state.pendingPhotoQuest = quest;
     fileInput?.click();
     return;
   }
-  const cameraButton = document.querySelector('[data-ping-camera]');
   let stream;
   try {
     if (cameraButton) cameraButton.disabled = true;
@@ -754,11 +951,16 @@ async function openPhotoCamera(fileInput) {
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1440 } },
       audio: false
     });
+    const cameraHeading = quest ? `Today's quest · ${escapeHtml(quest.title)}` : 'Take a trail photo';
+    const questInstructions = quest
+      ? `<p class="camera-quest-instructions">${escapeHtml(quest.instruction)}</p>`
+      : '';
     document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop camera-backdrop" id="camera-backdrop">
       <section class="modal-card camera-modal" role="dialog" aria-modal="true" aria-labelledby="camera-title">
-        <div class="modal-head"><h2 id="camera-title">Take a trail photo</h2><button class="icon-button" id="close-camera" type="button" aria-label="Close camera">×</button></div>
+        <div class="modal-head"><h2 id="camera-title">${cameraHeading}</h2><button class="icon-button" id="close-camera" type="button" aria-label="Close camera">×</button></div>
+        ${questInstructions}
         <video id="trail-camera-video" autoplay playsinline></video>
-        <div class="camera-controls"><button class="button button--primary" id="capture-trail-photo" type="button">Capture photo</button></div>
+        <div class="camera-controls"><button class="button button--primary" id="capture-trail-photo" type="button">${quest ? 'Capture quest photo' : 'Capture photo'}</button></div>
       </section>
     </div>`);
     const video = document.getElementById('trail-camera-video');
@@ -792,34 +994,50 @@ async function openPhotoCamera(fileInput) {
         }, 'image/jpeg', 0.82);
       }, { once: true });
     });
-    if (capturedFile) await shareTeamPhoto(capturedFile);
+    if (capturedFile) await shareTeamPhoto(capturedFile, quest);
   } catch (error) {
     stream?.getTracks().forEach((track) => track.stop());
     document.getElementById('camera-backdrop')?.remove();
     toast(`Could not open the camera: ${error.message}`, 'error');
   } finally {
+    state.pendingPhotoQuest = null;
     if (cameraButton?.isConnected) cameraButton.disabled = false;
   }
 }
 
-async function shareTeamPhoto(file) {
-  const button = document.querySelector('[data-ping-camera]');
+async function shareTeamPhoto(file, quest = null) {
+  const button = document.querySelector(quest ? '[data-photo-quest]' : '[data-ping-camera]');
   if (button) {
     button.disabled = true;
-    button.innerHTML = '<span>⏳</span>Uploading…';
+    button.textContent = quest ? 'Uploading quest photo…' : 'Uploading photo…';
   }
   try {
-    await uploadTeamPhoto(state.team.id, {
+    const photo = await uploadTeamPhoto(state.team.id, {
       uid: state.user.uid,
       displayName: state.profile.displayName || 'Explorer'
-    }, file);
-    toast('Photo shared with your crew');
+    }, file, quest);
+    if (quest) {
+      state.pendingQuestSubmission = { teamId: state.team.id, quest, photo };
+      try {
+        await recordPhotoQuestSubmission(state.team.id, { uid: state.user.uid }, quest, photo);
+        state.pendingQuestSubmission = null;
+        markPhotoQuestSubmitted(quest, photo);
+        toast('Quest photo shared with your crew');
+      } catch (error) {
+        toast(`Photo was shared, but ${photoQuestSubmissionError(error)}`, 'error');
+      }
+    } else {
+      toast('Photo shared with your crew');
+    }
   } catch (error) {
     toast(`Could not share photo: ${error.message}`, 'error');
   } finally {
-    if (button?.isConnected) {
-      button.disabled = false;
-      button.innerHTML = '<span>📷</span>Share photo';
+    const currentButton = document.querySelector(quest ? '[data-photo-quest]' : '[data-ping-camera]');
+    if (quest) {
+      renderPhotoQuest();
+    } else if (currentButton) {
+      currentButton.disabled = false;
+      currentButton.innerHTML = '<span>📷</span>Share photo';
     }
   }
 }
@@ -896,7 +1114,7 @@ function renderMarkers() {
   uids.forEach((uid, index) => {
     const member = members[uid];
     const location = state.locations[uid];
-    if (!location?.latitude || !location?.longitude) {
+    if (!Number.isFinite(location?.latitude) || !Number.isFinite(location?.longitude)) {
       if (state.markers[uid]) {
         state.map.removeLayer(state.markers[uid]);
         delete state.markers[uid];
@@ -924,8 +1142,9 @@ function renderMarkers() {
       state.markers[uid].setPopupContent(`<strong>${escapeHtml(member.displayName || 'Explorer')}${uid === state.user.uid ? ' (you)' : ''}</strong><br>${freshness.label}${distance !== null ? ` · ${formatDistance(distance)} away` : ''}<br><small>Accuracy: ${location.accuracy ? `${location.accuracy} m` : 'Unknown'}</small>`);
     }
   });
-  if (bounds.length > 0) {
+  if (bounds.length > 0 && !state.hasFittedCrewBounds) {
     state.map.fitBounds(bounds, { padding: [35, 35], maxZoom: 16 });
+    state.hasFittedCrewBounds = true;
   }
   renderCrew();
 }
@@ -973,12 +1192,25 @@ function recenterMap() {
 
 function renderMeetingPoint() {
   const point = state.team.meetingPoint;
-  if (!state.map || !point) return;
+  if (!state.map) return;
+  if (!point || !Number.isFinite(point.latitude) || !Number.isFinite(point.longitude)) {
+    if (state.meetingMarker) state.map.removeLayer(state.meetingMarker);
+    state.meetingMarker = null;
+    state.meetingPointSignature = null;
+    return;
+  }
+  const signature = `${point.latitude},${point.longitude},${point.updatedAt || ''}`;
+  if (state.meetingMarker && state.map.hasLayer(state.meetingMarker) &&
+    signature === state.meetingPointSignature) return;
   if (state.meetingMarker) state.map.removeLayer(state.meetingMarker);
   state.meetingMarker = window.L.marker([point.latitude, point.longitude], { icon: meetingIcon() })
     .addTo(state.map)
     .bindPopup('<strong>Meeting point</strong>');
-  state.map.setView([point.latitude, point.longitude], 13);
+  if (!state.hasFittedCrewBounds || signature !== state.meetingPointSignature) {
+    state.map.setView([point.latitude, point.longitude], 13);
+    state.hasFittedCrewBounds = true;
+  }
+  state.meetingPointSignature = signature;
 }
 
 function renderAlerts() {
@@ -990,9 +1222,16 @@ function renderAlerts() {
     return;
   }
   host.innerHTML = `<section class="emergency-banner"><div><span>EMERGENCY ALERT</span><strong>${escapeHtml(active.displayName)} needs assistance</strong><small>${new Date(active.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div><button id="ack-alert">Acknowledge</button></section>`;
-  document.getElementById('ack-alert')?.addEventListener('click', async () => {
-    await acknowledgeAlert(state.team.id, active.id, state.user.uid);
-    toast('Alert acknowledged');
+  document.getElementById('ack-alert')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await acknowledgeAlert(state.team.id, active.id, state.user.uid);
+      toast('Alert acknowledged');
+    } catch (error) {
+      button.disabled = false;
+      toast(`Could not acknowledge alert: ${error.message}`, 'error');
+    }
   });
 }
 
@@ -1014,26 +1253,41 @@ async function openSettings() {
     }
   });
   document.getElementById('separation-threshold')?.addEventListener('change', async (event) => {
-    const threshold = Number(event.target.value);
-    if (state.team.leaderId === state.user.uid) {
-      const { update, ref } = await import('firebase/database');
-      await update(ref(database), { [`teams/${state.team.id}/separationThreshold`]: threshold });
-      toast('Separation threshold updated');
+    const input = event.currentTarget;
+    const threshold = Number(input.value);
+    if (state.team.leaderId !== state.user.uid) return;
+    if (!Number.isInteger(threshold) || threshold < 100 || threshold > 10000) {
+      input.value = String(state.team.separationThreshold || 500);
+      toast('Separation warning must be a whole number from 100 to 10,000 metres.', 'error');
+      return;
     }
-  });
-  document.getElementById('leave-team')?.addEventListener('click', async () => {
-    if (!window.confirm('Leave this adventure?')) return;
     try {
-      await leaveTeam(state.user, state.team);
-      clearListeners();
-      closeSettings();
-      state.team = null;
-      route('landing');
+      await update(ref(database), { [`teams/${state.team.id}/separationThreshold`]: threshold });
+      state.team.separationThreshold = threshold;
+      toast('Separation threshold updated');
     } catch (error) {
-      toast(`Could not leave adventure: ${error.message}`, 'error');
+      input.value = String(state.team.separationThreshold || 500);
+      toast(`Could not update separation threshold: ${error.message}`, 'error');
     }
   });
+  document.getElementById('leave-team')?.addEventListener('click', handleLeaveTeam);
   document.getElementById('sign-out')?.addEventListener('click', signOutCurrentUser);
+}
+
+async function handleLeaveTeam(event) {
+  if (!state.team || !state.user || !window.confirm('Leave this adventure?')) return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await leaveTeam(state.user, state.team);
+    clearListeners();
+    closeSettings();
+    state.team = null;
+    route('landing');
+  } catch (error) {
+    toast(`Could not leave adventure: ${error.message}`, 'error');
+    button.disabled = false;
+  }
 }
 
 function closeSettings() {

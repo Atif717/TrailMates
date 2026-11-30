@@ -1,5 +1,6 @@
 import { equalTo, get, limitToLast, onValue, orderByChild, push, query, ref, remove, set } from 'firebase/database';
 import { database } from './firebase.js';
+import { PHOTO_QUEST_PROMPTS } from './photo-quest.js';
 
 export const MAP_PINGS = {
   water: { label: 'Need water', emoji: '💧' },
@@ -95,6 +96,27 @@ export function listenToTeamPhotos(teamId, callback, onError) {
   }, onError);
 }
 
+export function listenToPhotoQuestSubmissions(teamId, day, callback, onError) {
+  return onValue(ref(database, `photoQuestSubmissions/${teamId}/${day}`), (snapshot) => {
+    callback(snapshot.val() || {});
+  }, onError);
+}
+
+export async function recordPhotoQuestSubmission(teamId, user, quest, photo) {
+  const validDay = /^\d{4}-\d{2}-\d{2}$/.test(quest?.day || '');
+  const validPrompt = PHOTO_QUEST_PROMPTS.some((prompt) => prompt.id === quest?.id || prompt.id === quest?.promptId);
+  if (!validDay || !validPrompt || photo?.userId !== user.uid || !photo.id ||
+    photo.questDay !== quest.day || photo.questPromptId !== quest.promptId) {
+    throw new Error('The quest photo details are invalid. Please try taking the photo again.');
+  }
+  await set(ref(database, `photoQuestSubmissions/${teamId}/${quest.day}/${user.uid}`), {
+    userId: user.uid,
+    photoId: photo.id,
+    promptId: quest.promptId,
+    submittedAt: Date.now()
+  });
+}
+
 function preparePhoto(file) {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -160,7 +182,7 @@ function blobToDataUrl(blob) {
   });
 }
 
-export async function uploadTeamPhoto(teamId, user, file) {
+export async function uploadTeamPhoto(teamId, user, file, quest = null) {
   if (!file || !file.type.startsWith('image/')) throw new Error('Choose an image to share.');
   const imageData = await preparePhoto(file);
   const photoRef = push(ref(database, `teamPhotos/${teamId}`));
@@ -170,6 +192,11 @@ export async function uploadTeamPhoto(teamId, user, file) {
     imageData,
     createdAt: Date.now()
   };
+  if (quest) {
+    recordQuestMetadata(quest);
+    record.questDay = quest.day;
+    record.questPromptId = quest.promptId;
+  }
   await set(photoRef, record);
 
   const memberPhotos = await get(query(
@@ -186,4 +213,10 @@ export async function uploadTeamPhoto(teamId, user, file) {
     throw new Error(`Photo was shared, but older photos could not be pruned: ${error.message}`, { cause: error });
   }
   return { id: photoRef.key, ...record };
+}
+
+function recordQuestMetadata(quest) {
+  const validDay = /^\d{4}-\d{2}-\d{2}$/.test(quest?.day || '');
+  const validPrompt = PHOTO_QUEST_PROMPTS.some((prompt) => prompt.id === quest?.promptId);
+  if (!validDay || !validPrompt) throw new Error('The selected photo quest is no longer valid.');
 }

@@ -45,8 +45,32 @@ export function toast(message, type = '') {
 }
 
 export function setupScreen() {
-  return `<main class="auth-shell">
+  return `<main class="auth-shell auth-shell--setup">
     ${logo()}
+    <section class="welcome-poster" aria-label="Adventure awaits your crew">
+      <div class="welcome-poster-copy">
+        <span>TRAILMATES FIELD NOTES</span>
+        <strong>Adventure<br />awaits your crew.</strong>
+        <small>Make every trail a story.</small>
+      </div>
+      <svg class="welcome-poster-art" viewBox="0 0 180 140" aria-hidden="true">
+        <circle cx="142" cy="28" r="15" fill="#f4c653" stroke="#493b54" stroke-width="3" />
+        <path d="m0 91 39-48 35 40 33-49 57 57v49H0Z" fill="#9cc5a0" stroke="#493b54" stroke-width="3" stroke-linejoin="round" />
+        <path d="m48 85 26-2 33-49 30 43-18-9-13 9-12-5-17 19-16-10Z" fill="#fffdf7" stroke="#493b54" stroke-width="2" stroke-linejoin="round" />
+        <path d="M0 105q38-19 73-3t107-5v43H0Z" fill="#739a78" stroke="#493b54" stroke-width="3" />
+        <path d="M18 132q34-30 70-12t68-18" fill="none" stroke="#fff1cf" stroke-width="7" stroke-linecap="round" />
+        <g stroke="#493b54" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="124" cy="104" rx="18" ry="15" fill="#df8b4e" />
+          <path d="m108 93 2-23 15 13 14-13 3 25" fill="#df8b4e" />
+          <ellipse cx="126" cy="91" rx="19" ry="17" fill="#df8b4e" />
+          <ellipse cx="127" cy="97" rx="12" ry="9" fill="#f4e4c4" />
+          <circle cx="120" cy="89" r="2" fill="#493b54" stroke="none" />
+          <circle cx="133" cy="89" r="2" fill="#493b54" stroke="none" />
+          <path d="m124 96 3-2 3 2-3 3z" fill="#493b54" />
+          <path d="M126 99q-1 4-5 3m5-3q1 4 5 3" fill="none" stroke-width="1.8" />
+        </g>
+      </svg>
+    </section>
     <section class="setup-card">
       <div class="eyebrow">Welcome, explorer</div>
       <h1>What should the crew call you?</h1>
@@ -86,6 +110,31 @@ export function landingScreen() {
       <div class="trail-visual" aria-hidden="true">
         <div class="ridge ridge--back"></div><div class="ridge ridge--front"></div>
         <div class="map-route"></div>
+        <div class="trail-mascot">
+          <svg viewBox="0 0 150 145">
+            <g class="mascot-bounce" stroke="#493b30" stroke-linecap="round" stroke-linejoin="round" stroke-width="4">
+              <path d="M43 99C17 101 14 77 28 69c13-7 25 4 18 14-4 6-12 5-13 0" fill="#d47a43"/>
+              <ellipse cx="76" cy="99" rx="34" ry="25" fill="#df8b4e"/>
+              <path d="M68 113v11m27-11v11" fill="none"/>
+              <ellipse cx="67" cy="124" rx="10" ry="5" fill="#f3d9ad"/>
+              <ellipse cx="99" cy="124" rx="10" ry="5" fill="#f3d9ad"/>
+              <path d="M91 76c4-17 20-20 27-9v28" fill="#527557"/>
+              <path d="M97 78c11-4 18 2 20 10" fill="none" stroke="#d6b36f"/>
+              <path d="m49 48 2-31 23 19m6 0 23-19-2 34" fill="#c96d3c"/>
+              <path d="m57 39 1-12 11 11m26-1 10-12-1 16" fill="#f3c58f" stroke-width="3"/>
+              <ellipse cx="77" cy="58" rx="34" ry="30" fill="#df8b4e"/>
+              <ellipse cx="79" cy="67" rx="23" ry="17" fill="#f4e4c4" stroke-width="3"/>
+              <ellipse cx="67" cy="54" rx="3" ry="5" fill="#342e28" stroke="none"/>
+              <ellipse cx="88" cy="54" rx="3" ry="5" fill="#342e28" stroke="none"/>
+              <path d="M74 66q5-5 10 0l-5 5z" fill="#493b30" stroke="none"/>
+              <path d="M79 71q-1 7-7 5m7-5q1 7 7 5" fill="none" stroke-width="2.5"/>
+              <circle cx="60" cy="67" r="3" fill="#e99d83" stroke="none"/>
+              <circle cx="98" cy="67" r="3" fill="#e99d83" stroke="none"/>
+            </g>
+            <path class="mascot-spark" d="m126 41 3 8 8 3-8 3-3 8-3-8-8-3 8-3z" fill="#f0c873"/>
+            <circle class="mascot-spark mascot-spark--small" cx="30" cy="42" r="4" fill="#f0c873"/>
+          </svg>
+        </div>
         <div class="avatar-marker avatar-marker--one">A</div>
         <div class="avatar-marker avatar-marker--two">K</div>
         <div class="avatar-marker avatar-marker--three">M</div>
@@ -94,6 +143,7 @@ export function landingScreen() {
     <section class="landing-actions">
       <button class="button button--primary" id="create-adventure"><span class="button-icon">＋</span><span><strong>Create an adventure</strong><small>Start a new team</small></span><b>→</b></button>
       <button class="button button--outline" id="join-adventure"><span class="button-icon">⌗</span><span><strong>Join with invite code</strong><small>Enter a 6-character code</small></span><b>→</b></button>
+      <button class="button button--outline landing-signout" id="sign-out" type="button">Sign out</button>
     </section>
   </main>`;
 }
@@ -143,6 +193,7 @@ export function lobbyScreen(team) {
       `).join('')}</div>
     </section>
     <button class="button button--primary lobby-start" id="start-adventure">Start adventure <span>→</span></button>
+    <button class="button button--outline lobby-leave" id="leave-team-lobby" type="button">Leave adventure</button>
   </main>`;
 }
 
@@ -181,6 +232,7 @@ export function dashboardSkeleton(team, userId) {
     <section class="panel photo-panel">
       <div class="panel-heading"><h2>Trail photos</h2><span class="status-chip">Crew album</span></div>
       <p class="panel-hint">Compressed photos are shared with everyone in this adventure. Up to 3 recent photos per teammate.</p>
+      <div class="photo-quest" id="photo-quest"><div id="photo-quest-content"></div></div>
       <input class="photo-file-input" id="trail-photo-input" type="file" accept="image/*" capture="environment" />
       <div class="photo-gallery" id="photo-gallery" aria-live="polite"></div>
     </section>

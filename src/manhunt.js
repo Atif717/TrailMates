@@ -17,8 +17,14 @@ const DEFAULT_CONFIG = {
   durationMs: 20 * 60 * 1000,
   headStartMs: 2 * 60 * 1000,
   pingIntervalMs: 60 * 1000,
+  mode: 'classic',
   area: null,
   baseZone: null
+};
+const MANHUNT_PRESETS = {
+  quick: { label: 'Quick · 10 min', durationMs: 10 * 60 * 1000, headStartMs: 60 * 1000, pingIntervalMs: 30 * 1000 },
+  balanced: { label: 'Balanced · 20 min', durationMs: 20 * 60 * 1000, headStartMs: 2 * 60 * 1000, pingIntervalMs: 60 * 1000 },
+  expedition: { label: 'Expedition · 40 min', durationMs: 40 * 60 * 1000, headStartMs: 5 * 60 * 1000, pingIntervalMs: 120 * 1000 }
 };
 const CONVERSION_MS = 15 * 1000;
 const LOCATION_STALE_MS = 45 * 1000;
@@ -33,6 +39,14 @@ function dbPath(teamId, ...parts) {
 
 function serverNow(offset) {
   return Date.now() + offset;
+}
+
+function permissionErrorDetail(error) {
+  const permissionDenied = error.code === 'PERMISSION_DENIED' ||
+    /permission_denied|permission denied/i.test(error.message || '');
+  return permissionDenied
+    ? 'Firebase denied access. Confirm the latest database.rules.json is deployed and this account is still a team member.'
+    : error.message;
 }
 
 function randomCatchCode() {
@@ -51,7 +65,7 @@ function locationIsFresh(location, now) {
 }
 
 function isHiderTeamRole(role) {
-  return role === 'hider' || role === 'converting';
+  return role === 'hider' || role === 'converting' || role === 'trapped';
 }
 
 function remainingHiders(game) {
@@ -98,6 +112,7 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
   let presenceDisconnect = onDisconnect(presenceRef);
   let locationUnsubscribes = [];
   let hostRequestUnsubscribes = [];
+  let hostListenersKey;
   let codeCreationPending = false;
   let lastFittedZones = null;
   let hasCenteredOnGps = false;
@@ -197,6 +212,7 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
   function getCurrentViewState() {
     const role = getRole(game, userId);
     const now = serverNow(offset);
+    const ownLocation = locations[userId] || null;
     const targetTime = game?.status === 'headstart'
       ? game.headStartEndsAt
       : game?.endsAt;
@@ -261,7 +277,7 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
   function canShareManhuntLocation() {
     return active && !ended &&
       ['headstart', 'hunt', 'showdown'].includes(game?.status) &&
-      ['seeker', 'hider', 'converting'].includes(getRole(game, userId)) &&
+      ['seeker', 'hider', 'converting', 'trapped'].includes(getRole(game, userId)) &&
       !locationWriteBlocked;
   }
 
@@ -467,21 +483,29 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
   }
 
   function syncHostListeners() {
+    const activeStatus = ['headstart', 'hunt', 'showdown'].includes(game?.status);
+    const nextKey = isHost() && activeStatus
+      ? `${game.status}:${game.config?.mode || 'classic'}`
+      : null;
+    if (nextKey === hostListenersKey) return;
     hostRequestUnsubscribes.forEach((unsubscribe) => unsubscribe());
     hostRequestUnsubscribes = [];
-    if (!isHost()) return;
-    hostRequestUnsubscribes.push(onValue(dbPath(teamId, 'tagRequests'), (snapshot) => {
-      const requests = snapshot.val() || {};
-      Object.entries(requests).forEach(([targetUid, byRequest]) => {
-        Object.entries(byRequest || {}).forEach(([requestId, request]) => {
-          const key = `${targetUid}/${requestId}`;
-          if (!handledRequests.has(key)) {
-            handledRequests.add(key);
-            void handleTagRequest(targetUid, requestId, request);
-          }
+    hostListenersKey = nextKey;
+    if (nextKey === null) return;
+    if (['hunt', 'showdown'].includes(game.status)) {
+      hostRequestUnsubscribes.push(onValue(dbPath(teamId, 'tagRequests'), (snapshot) => {
+        const requests = snapshot.val() || {};
+        Object.entries(requests).forEach(([targetUid, byRequest]) => {
+          Object.entries(byRequest || {}).forEach(([requestId, request]) => {
+            const key = `${targetUid}/${requestId}`;
+            if (!handledRequests.has(key)) {
+              handledRequests.add(key);
+              void handleTagRequest(targetUid, requestId, request);
+            }
+          });
         });
-      });
-    }, (error) => notify(`Could not load Manhunt tag requests: ${error.message}`)));
+      }, (error) => notify(`Could not load Manhunt tag requests: ${permissionErrorDetail(error)}`)));
+    }
     hostRequestUnsubscribes.push(onValue(dbPath(teamId, 'caughtRequests'), (snapshot) => {
       const requests = snapshot.val() || {};
       Object.entries(requests).forEach(([hiderUid, request]) => {
@@ -491,7 +515,21 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
           void processCatch(hiderUid, null, null).catch((error) => notify(`Could not process catch request: ${error.message}`));
         }
       });
-    }, (error) => notify(`Could not load catch requests: ${error.message}`)));
+    }, (error) => notify(`Could not load catch requests: ${permissionErrorDetail(error)}`)));
+    if (game.config?.mode === 'rescue') {
+      hostRequestUnsubscribes.push(onValue(dbPath(teamId, 'rescueRequests'), (snapshot) => {
+        const requests = snapshot.val() || {};
+        Object.entries(requests).forEach(([trappedUid, byRescuer]) => {
+          Object.entries(byRescuer || {}).forEach(([rescuerUid, request]) => {
+            const key = `rescue/${trappedUid}/${rescuerUid}/${request?.requestedAt || ''}`;
+            if (!handledRequests.has(key) && request?.requestedAt) {
+              handledRequests.add(key);
+              void handleRescueRequest(trappedUid, rescuerUid, request);
+            }
+          });
+        });
+      }, (error) => notify(`Could not load rescue requests: ${permissionErrorDetail(error)}`)));
+    }
   }
 
   function endGame(current, now, reason) {
@@ -555,12 +593,20 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
       if (current.roles?.[hiderUid] !== 'hider') return;
       if (seekerUid && current.roles?.[seekerUid] !== 'seeker') return;
       const players = { ...current.players };
-      players[hiderUid] = { ...(players[hiderUid] || {}), conversionEndsAt: now + CONVERSION_MS, caughtAt: now, tags: players[hiderUid]?.tags || 0 };
+      const rescueMode = current.config?.mode === 'rescue';
+      players[hiderUid] = {
+        ...(players[hiderUid] || {}),
+        conversionEndsAt: rescueMode ? null : now + CONVERSION_MS,
+        caughtAt: now,
+        trappedAt: rescueMode ? now : null,
+        exposed: rescueMode || players[hiderUid]?.exposed || false,
+        tags: players[hiderUid]?.tags || 0
+      };
       const tagsBySeeker = { ...current.tagsBySeeker };
       if (seekerUid) tagsBySeeker[seekerUid] = (tagsBySeeker[seekerUid] || 0) + 1;
       const updated = {
         ...current,
-        roles: { ...current.roles, [hiderUid]: 'converting' },
+        roles: { ...current.roles, [hiderUid]: rescueMode ? 'trapped' : 'converting' },
         players,
         tagsBySeeker
       };
@@ -582,6 +628,58 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
     } finally {
       remove(dbPath(teamId, 'tagRequests', hiderUid, requestId))
         .catch((error) => notify(`Could not clear tag request: ${error.message}`));
+    }
+  }
+
+  async function processRescueRequest(trappedUid, rescuerUid) {
+    if (!isHost() || game?.config?.mode !== 'rescue' ||
+      !['headstart', 'hunt', 'showdown'].includes(game?.status)) return;
+    const now = serverNow(offset);
+    const trappedLocation = locations[trappedUid];
+    const rescuerLocation = locations[rescuerUid];
+    if (!locationIsFresh(trappedLocation, now) || !locationIsFresh(rescuerLocation, now)) {
+      notify('Rescue not verified: both players need a fresh GPS signal.');
+      return;
+    }
+    const distance = haversineDistance(
+      trappedLocation.latitude,
+      trappedLocation.longitude,
+      rescuerLocation.latitude,
+      rescuerLocation.longitude
+    );
+    const tolerance = Math.min(((trappedLocation.accuracy || 0) + (rescuerLocation.accuracy || 0)) / 2, 10);
+    if (distance > 15 + tolerance) {
+      notify('Rescue not verified: get within 15 metres of your trapped teammate.');
+      return;
+    }
+    const result = await runTransaction(gameRef, (current) => {
+      if (!current || current.config?.mode !== 'rescue' ||
+        !['hunt', 'showdown'].includes(current.status) ||
+        current.roles?.[trappedUid] !== 'trapped' || current.roles?.[rescuerUid] !== 'hider') return;
+      const players = { ...current.players };
+      players[trappedUid] = {
+        ...(players[trappedUid] || {}),
+        trappedAt: null,
+        rescuedAt: now,
+        exposed: false,
+        signalLost: false
+      };
+      return { ...current, roles: { ...current.roles, [trappedUid]: 'hider' }, players };
+    }, { applyLocally: false });
+    if (result.committed) notify('Rescue verified! Your teammate is back in the game.', 'info');
+    else notify('Rescue was not completed; the game or player roles changed.');
+  }
+
+  async function handleRescueRequest(trappedUid, rescuerUid, request) {
+    try {
+      if (request?.requestedBy === rescuerUid) {
+        await processRescueRequest(trappedUid, rescuerUid);
+      }
+    } catch (error) {
+      notify(`Could not process rescue request: ${error.message}`);
+    } finally {
+      remove(dbPath(teamId, 'rescueRequests', trappedUid, rescuerUid))
+        .catch((error) => notify(`Could not clear rescue request: ${error.message}`));
     }
   }
 
@@ -796,12 +894,11 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
 
   function syncGame(nextGame) {
     if (!active) return;
-    const wasHost = isHost();
     game = nextGame;
     syncGpsWithGame();
     syncLocationListeners();
     syncRadarListener();
-    if (wasHost !== isHost()) syncHostListeners();
+    syncHostListeners();
     const area = game?.config?.area;
     const baseZone = game?.config?.baseZone;
     const hasZone = Boolean(area?.center || baseZone?.center);
@@ -904,17 +1001,21 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
     onExit?.();
   }
 
-  async function saveConfig(key, value) {
+  async function saveConfigChanges(updates) {
     if (!isHost() || game?.status !== 'lobby') {
       throw new Error('Only the active Manhunt host can change lobby settings.');
     }
     const result = await runTransaction(gameRef, (current) => {
       if (!current || current.hostUid !== userId || current.status !== 'lobby') return;
-      return { ...current, config: { ...current.config, [key]: value } };
+      return { ...current, config: { ...current.config, ...updates } };
     }, { applyLocally: false });
     if (!result.committed) throw new Error('Manhunt settings were not saved. Confirm that you are the active host and try again.');
     game = result.snapshot.val();
     render();
+  }
+
+  async function saveConfig(key, value) {
+    await saveConfigChanges({ [key]: value });
   }
 
   async function handleAction(action, target) {
@@ -998,6 +1099,21 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
       }
       if (action === 'setting') {
         const key = target.dataset.manhuntSetting;
+        if (key === 'mode') {
+          if (!['classic', 'rescue'].includes(target.value)) throw new Error('Choose a valid Manhunt mode.');
+          await saveConfig('mode', target.value);
+          return;
+        }
+        if (key === 'preset') {
+          const preset = MANHUNT_PRESETS[target.value];
+          if (!preset) throw new Error('Choose a valid Manhunt preset.');
+          await saveConfigChanges({
+            durationMs: preset.durationMs,
+            headStartMs: preset.headStartMs,
+            pingIntervalMs: preset.pingIntervalMs
+          });
+          return;
+        }
         const value = Number(target.value);
         if (!Number.isFinite(value)) throw new Error('Enter a valid game setting.');
         const config = game.config || DEFAULT_CONFIG;
@@ -1096,6 +1212,17 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
         notify('Catch request sent to the game host.', 'info');
         return;
       }
+      if (action === 'rescue') {
+        if (game?.config?.mode !== 'rescue' || getRole(game, userId) !== 'hider') return;
+        const trappedUid = target.dataset.uid;
+        if (getRole(game, trappedUid) !== 'trapped') return;
+        await set(dbPath(teamId, 'rescueRequests', trappedUid, userId), {
+          requestedBy: userId,
+          requestedAt: serverTimestamp()
+        });
+        notify('Rescue request sent for GPS verification.', 'info');
+        return;
+      }
       if (action === 'tag') {
         if (getRole(game, userId) !== 'seeker') return;
         const targetUid = target.dataset.uid;
@@ -1165,7 +1292,7 @@ export async function startManhunt({ team, user, map, onRestoreNormal, onExit, o
     const existing = await get(gameRef);
     if (!existing.exists()) throw new Error('The team leader must open Manhunt setup first.');
   }
-  const view = mountManhuntPanel(team, userId, isHost, handleAction);
+  const view = mountManhuntPanel(team, userId, isHost, handleAction, MANHUNT_PRESETS);
   panel = view;
   mapView = new ManhuntMapView(map, onRestoreNormal);
 

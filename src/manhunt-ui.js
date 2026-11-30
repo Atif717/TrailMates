@@ -131,8 +131,8 @@ export class ManhuntMapView {
       const targetRole = game?.roles?.[uid];
       const targetState = game?.players?.[uid] || {};
       if (uid !== userId && role === 'seeker' && targetRole === 'hider' && !targetState.exposed && !targetState.signalLost) return;
-      if (uid !== userId && (role === 'hider' || role === 'converting') &&
-        targetRole !== 'hider' && targetRole !== 'converting') return;
+      if (uid !== userId && (role === 'hider' || role === 'converting' || role === 'trapped') &&
+        targetRole !== 'hider' && targetRole !== 'converting' && targetRole !== 'trapped') return;
       const name = game?.displayNames?.[uid] || 'Explorer';
       L.marker([location.latitude, location.longitude], {
         icon: L.divIcon({
@@ -183,7 +183,7 @@ export class ManhuntMapView {
   }
 }
 
-export function mountManhuntPanel(team, userId, host, onAction) {
+export function mountManhuntPanel(team, userId, host, onAction, presets) {
   const dashboard = document.querySelector('.dashboard-shell');
   const panel = document.createElement('section');
   panel.className = 'panel manhunt-panel';
@@ -254,6 +254,14 @@ export function mountManhuntPanel(team, userId, host, onAction) {
     const status = game?.status || 'lobby';
     const countdown = snapshot.countdown || '—';
     const readiness = snapshot.readiness || {};
+    const presetKey = Object.entries(presets).find(([, preset]) =>
+      config.durationMs === preset.durationMs &&
+      config.headStartMs === preset.headStartMs &&
+      config.pingIntervalMs === preset.pingIntervalMs
+    )?.[0] || 'custom';
+    const presetOptions = Object.entries(presets)
+      .map(([key, preset]) => `<option value="${key}" ${presetKey === key ? 'selected' : ''}>${escapeHtml(preset.label)}</option>`)
+      .join('');
     const roleRows = Object.entries(game?.roles || {}).map(([uid, playerRole]) => {
       const name = escapeHtml(game?.displayNames?.[uid] || team.members?.[uid]?.displayName || 'Explorer');
       const online = players[uid]?.online && Number.isFinite(players[uid].updatedAt) &&
@@ -308,6 +316,12 @@ export function mountManhuntPanel(team, userId, host, onAction) {
         <button class="small-action" data-manhunt-action="pick-base">${baseCenter ? 'Move Seeker base on map' : 'Choose Seeker base center on map'}</button>
         <small class="manhunt-zone-status">Seeker base center: ${basePosition} · radius 15 m</small>
         <p class="manhunt-map-help">Tap a button, then tap the map. The play area uses the radius above; the Seeker base is always 15 m. You can reposition either one before starting.</p>
+        <label>Game mode<select data-manhunt-setting="mode">
+          <option value="classic" ${!config.mode || config.mode === 'classic' ? 'selected' : ''}>Classic Tag</option>
+          <option value="rescue" ${config.mode === 'rescue' ? 'selected' : ''}>Rescue</option>
+        </select></label>
+        <small class="manhunt-note">${config.mode === 'rescue' ? 'Tagged Hiders are trapped; another Hider can rescue them within 15 m.' : 'Tagged Hiders become Seekers after a 15-second cooldown.'}</small>
+        <label>Match preset<select data-manhunt-setting="preset"><option value="custom" ${presetKey === 'custom' ? 'selected' : ''}>Custom settings</option>${presetOptions}</select></label>
         <label>Match duration (minutes)<input type="number" min="5" max="120" value="${Math.round((config.durationMs || 1200000) / 60000)}" data-manhunt-setting="duration"></label>
         <label>Head start (minutes)<input type="number" min="0" max="10" value="${Math.round((config.headStartMs ?? 120000) / 60000)}" data-manhunt-setting="headStart"></label>
         <label>Radar interval (seconds)<input type="number" min="20" max="300" value="${Math.round((config.pingIntervalMs || 60000) / 1000)}" data-manhunt-setting="pingInterval"></label>
@@ -323,6 +337,8 @@ export function mountManhuntPanel(team, userId, host, onAction) {
         <p class="manhunt-phase">${escapeHtml(status.toUpperCase())} <strong>${countdown}</strong></p>
         <button class="small-action" data-manhunt-action="center">Center on me</button>
         ${role === 'hider' ? `<p>Your catch code: <strong class="manhunt-code">${escapeHtml(snapshot.catchCode || 'Loading…')}</strong></p><button class="button button--outline" data-manhunt-action="caught">I'm caught</button>` : ''}
+        ${role === 'trapped' ? '<p class="manhunt-warning">You are trapped. Stay somewhere safe and visible; a Hider teammate can request a GPS-verified rescue within 15 m.</p>' : ''}
+        ${role === 'hider' && config.mode === 'rescue' ? `<div class="manhunt-rescue-list"><strong>Rescue a teammate</strong><small>Get within 15 m; the host checks both GPS locations.</small>${Object.entries(game?.roles || {}).filter(([, otherRole]) => otherRole === 'trapped').map(([uid]) => `<button class="small-action" data-manhunt-action="rescue" data-uid="${escapeHtml(uid)}">Rescue ${escapeHtml(game.displayNames?.[uid] || 'teammate')}</button>`).join('') || '<small>No teammates are trapped right now.</small>'}</div>` : ''}
         ${role === 'converting' ? `<p class="manhunt-note">Converting to seeker · <span data-conversion-countdown>${snapshot.conversionRemaining ?? 0}s</span> before you can tag.</p>` : ''}
         ${role === 'seeker' ? `<div class="manhunt-player-list">${Object.entries(game?.roles || {}).filter(([, otherRole]) => otherRole === 'hider').map(([uid]) => `<div class="manhunt-tag"><label>${escapeHtml(game.displayNames?.[uid] || 'Hider')} code<input type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" data-catch-code="${escapeHtml(uid)}" placeholder="4 digits"></label><button class="small-action" data-manhunt-action="tag" data-uid="${escapeHtml(uid)}">Tag</button></div>`).join('')}</div>
         <p class="manhunt-note">Radar distances are approximate. Tags are accepted only when the host verifies you are within 15 m.</p>` : ''}
@@ -336,8 +352,12 @@ export function mountManhuntPanel(team, userId, host, onAction) {
       : '';
     const alert = snapshot.baseAlert ? '<p class="manhunt-warning">A seeker has left the base during head start.</p>' : '';
     const danger = role === 'hider' && snapshot.danger ? '<p class="manhunt-warning manhunt-danger-alert">Seeker nearby! Move carefully and stay within the play area.</p>' : '';
+    const modeRules = config.mode === 'rescue'
+      ? 'Rescue mode: captured Hiders are trapped until another Hider reaches them; capture is still verified by GPS.'
+      : 'Classic mode: captured Hiders become Seekers after a 15-second cooldown.';
     replaceMarkup(`<div class="panel-heading"><h2>GPS Hide &amp; Seek</h2><span class="status-chip">${escapeHtml(status)}</span></div>
       <div class="manhunt-content"><p>Play only in a safe, permitted area. No physical contact; SOS remains available if anyone needs help.</p>
+      <p class="manhunt-mode-rules">${escapeHtml(modeRules)}</p>
       <p class="manhunt-connection ${snapshot.connected ? 'is-connected' : 'is-disconnected'}">${snapshot.connected ? 'Connected · game updates synced' : 'Offline · reconnecting; game updates may be delayed'}</p>
       <p class="manhunt-connection ${snapshot.gpsReady ? 'is-connected' : 'is-disconnected'}">${snapshot.gpsReady ? `Your GPS is ready · ±${Math.round(snapshot.gpsAccuracy)} m` : 'Your GPS is warming up or needs better accuracy'}</p>${proximity}${outside}${alert}${danger}
       ${status === 'lobby' ? isHost ? configControls : `${configControls}<button class="button button--outline" data-manhunt-action="exit">Exit Manhunt mode</button>` : playControls}</div>`);
