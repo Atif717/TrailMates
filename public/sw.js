@@ -1,4 +1,4 @@
-const CACHE = 'trailmates-shell-v1';
+const CACHE = 'trailmates-shell-v4';
 const SHELL = ['/', '/manifest.json', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -18,7 +18,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
   event.respondWith(
-    fetch(event.request).then((response) => {
+    fetch(event.request, { cache: event.request.mode === 'navigate' ? 'no-cache' : 'default' }).then((response) => {
       if (response.ok) {
         const copy = response.clone();
         caches.open(CACHE).then((cache) => cache.put(event.request, copy));
@@ -26,4 +26,13 @@ self.addEventListener('fetch', (event) => {
       return response;
     }).catch(() => caches.match(event.request).then((cached) => cached || caches.match('/')))
   );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+    const appClient = clients.find((client) => new URL(client.url).origin === self.location.origin);
+    if (appClient) return appClient.focus();
+    return self.clients.openWindow(event.notification.data?.url || '/');
+  }));
 });

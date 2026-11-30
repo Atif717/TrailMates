@@ -118,6 +118,7 @@ input:focus { border-color: var(--lime); box-shadow: 0 0 0 3px rgba(182,227,138,
 .nav-actions { display: flex; gap: 8px; }
 .adventure-head { height: 64px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px 8px; }
 .adventure-head h1 { margin: 3px 0 0; font-size: 24px; }
+.adventure-head-actions { display: flex; align-items: center; gap: 7px; }
 .code-pill { min-height: 38px; padding: 0 10px; border: 1px solid rgba(182,227,138,.16); border-radius: 11px; color: var(--lime); background: rgba(182,227,138,.07); }
 .map-card { position: relative; height: 390px; margin: 0 12px 12px; overflow: hidden; border: 1px solid rgba(244,245,237,.08); border-radius: 22px; background: var(--forest-2); }
 #map { width: 100%; height: 100%; }
@@ -129,7 +130,68 @@ input:focus { border-color: var(--lime); box-shadow: 0 0 0 3px rgba(182,227,138,
 .marker-pin { position: relative; width: 38px; height: 38px; display: grid; place-items: center; border: 3px solid white; border-radius: 50% 50% 50% 8px; background: var(--marker); transform: rotate(-45deg); box-shadow: 0 8px 18px rgba(0,0,0,.35); }
 .marker-pin span { color: var(--forest); transform: rotate(45deg); font-weight: 800; }
 .meeting-pin { width: 38px; height: 38px; display: grid; place-items: center; border: 3px solid white; border-radius: 50%; color: var(--forest); background: var(--amber); box-shadow: 0 8px 18px rgba(0,0,0,.35); }
+.live-ping-marker { border: 0; background: transparent; }
+.live-ping-bubble { width: 36px; height: 36px; display: grid; place-items: center; border: 2px solid white; border-radius: 50% 50% 50% 8px; background: var(--amber); box-shadow: 0 6px 16px rgba(0,0,0,.35); font-size: 19px; animation: ping-float 1.15s ease-in-out infinite alternate; transform: rotate(-45deg); }
+.live-ping-bubble::first-letter { transform: rotate(45deg); }
+@keyframes ping-float { from { margin-top: 0; } to { margin-top: -7px; } }
 .dashboard-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 12px 12px; }
+.ping-panel, .checkpoint-panel, .progress-panel { margin: 0 12px 12px; }
+.ping-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 12px 10px 8px; }
+.ping-button { min-height: 62px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 5px 2px; border: 1px solid rgba(244,245,237,.07); border-radius: 12px; color: var(--cream); background: rgba(7,24,18,.28); font-size: 9px; text-align: center; }
+.ping-button span { font-size: 19px; }
+.ping-button:active { border-color: rgba(182,227,138,.42); background: rgba(182,227,138,.09); transform: scale(.97); }
+.comment-ping-button { display: flex; width: calc(100% - 20px); min-height: 44px; align-items: center; justify-content: center; gap: 8px; margin: 0 10px 8px; border: 1px solid rgba(182,227,138,.35); border-radius: 11px; color: var(--lime); background: rgba(182,227,138,.1); font-weight: 700; }
+.comment-ping-button span { font-size: 18px; }
+.comment-ping-button:active { background: rgba(182,227,138,.2); }
+.ping-comment-form { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 8px; padding: 8px 10px 12px; }
+.ping-comment-form[hidden] { display: none; }
+.ping-comment-actions { display: flex; gap: 6px; }
+.ping-comment-form textarea { width: 100%; min-height: 44px; resize: vertical; padding: 10px; border: 1px solid rgba(244,245,237,.12); border-radius: 11px; outline: none; color: var(--cream); background: rgba(7,24,18,.35); font: inherit; font-size: 12px; }
+.ping-comment-form textarea:focus { border-color: var(--lime); box-shadow: 0 0 0 3px rgba(182,227,138,.08); }
+.ping-comment-form .small-action { height: 40px; white-space: nowrap; }
+.ping-feed { padding: 0 12px 8px; }
+.photo-panel { margin: 0 12px 12px; }
+.photo-file-input { display: none; }
+.photo-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; }
+.photo-card { min-width: 0; overflow: hidden; border: 1px solid rgba(244,245,237,.1); border-radius: 12px; background: rgba(7,24,18,.3); }
+.photo-card img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--forest-2); }
+.photo-card > div { display: flex; flex-direction: column; gap: 3px; padding: 8px; }
+.photo-card strong { overflow: hidden; font-family: "DM Sans"; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.photo-card small { color: var(--sage); font-size: 10px; }
+.photo-download { min-height: 32px; margin-top: 5px; border: 1px solid rgba(182,227,138,.25); border-radius: 8px; color: var(--lime); background: rgba(182,227,138,.08); font-size: 10px; }
+.photo-download:disabled { opacity: .6; }
+.camera-modal { width: min(100% - 24px, 520px); margin: auto; padding: 16px; border: 1px solid rgba(244,245,237,.12); border-radius: 20px; background: var(--forest-2); }
+.camera-modal video { display: block; width: 100%; max-height: 65vh; margin-top: 12px; border-radius: 14px; background: #000; object-fit: contain; }
+.camera-controls { margin-top: 12px; }
+.camera-controls .button { min-height: 48px; }
+.ping-entry { display: flex; align-items: center; gap: 9px; min-height: 48px; border-top: 1px solid rgba(244,245,237,.06); }
+.ping-entry > span { font-size: 20px; }
+.ping-entry div { display: flex; flex: 1; flex-direction: column; }
+.ping-entry strong { font-family: "DM Sans"; font-size: 12px; }
+.ping-comment-text { margin: 4px 0; color: var(--cream); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.ping-entry small, .panel-hint, .empty-note { color: var(--sage); font-size: 11px; }
+.panel-hint { margin: 0; padding: 10px 14px 0; line-height: 1.5; }
+.small-action { height: 32px; padding: 0 10px; border: 1px solid rgba(182,227,138,.18); border-radius: 10px; color: var(--lime); background: rgba(182,227,138,.08); font-size: 11px; }
+.checkbox-label { display: flex; align-items: center; gap: 9px; color: var(--sage); font-size: 12px; font-weight: 500; }
+.checkbox-label input { width: 18px; height: 18px; accent-color: var(--lime); }
+.checkpoint-coordinates { margin-top: 12px; color: var(--sage); font-size: 11px; }
+.checkpoint-list { padding: 4px 12px 8px; }
+.checkpoint-row { min-height: 58px; display: flex; align-items: center; gap: 10px; padding: 7px 3px; border-bottom: 1px solid rgba(244,245,237,.06); }
+.checkpoint-row:last-child { border-bottom: 0; }
+.checkpoint-icon { width: 34px; height: 34px; display: grid; flex: 0 0 auto; place-items: center; border-radius: 11px; color: var(--lime); background: rgba(182,227,138,.09); }
+.checkpoint-row > div { display: flex; flex: 1; flex-direction: column; gap: 2px; }
+.checkpoint-row strong { font-size: 12px; }
+.checkpoint-row small { color: var(--sage); font-size: 10px; }
+.checkpoint-row .checkpoint-clue { color: var(--amber); }
+.checkpoint-distance { color: var(--lime); font-size: 10px; }
+.empty-note { margin: 10px 3px; line-height: 1.5; }
+.xp-total { color: var(--lime); font-family: "Outfit"; font-weight: 700; }
+.badge-list { display: flex; gap: 8px; overflow-x: auto; padding: 12px; }
+.badge-card { min-width: 154px; display: flex; align-items: center; gap: 8px; padding: 10px; border: 1px solid rgba(182,227,138,.13); border-radius: 14px; background: rgba(182,227,138,.06); }
+.badge-card > span { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--forest); background: var(--lime); }
+.badge-card div { display: flex; flex-direction: column; }
+.badge-card strong { font-size: 11px; }
+.badge-card small { margin-top: 3px; color: var(--sage); font-size: 9px; }
 .action-button { min-height: 68px; display: flex; align-items: center; gap: 9px; padding: 8px; border: 1px solid rgba(244,245,237,.08); border-radius: 16px; color: var(--cream); background: var(--forest-2); text-align: left; }
 .action-button.active { border-color: rgba(182,227,138,.45); }
 .action-button span:last-child { display: flex; flex-direction: column; }
@@ -159,14 +221,69 @@ input:focus { border-color: var(--lime); box-shadow: 0 0 0 3px rgba(182,227,138,
 .modal-head h2 { margin: 0; }
 .modal-card .button { margin-top: 18px; }
 #leave-team { color: #ff9a9a; border-color: rgba(239,68,68,.25); }
-.toast { margin-top: 8px; padding: 12px 14px; border: 1px solid rgba(244,245,237,.1); border-radius: 12px; color: var(--cream); background: #29483b; box-shadow: 0 12px 30px rgba(0,0,0,.28); }
+.toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; padding: 12px 14px; border: 1px solid rgba(244,245,237,.1); border-radius: 12px; color: var(--cream); background: #29483b; box-shadow: 0 12px 30px rgba(0,0,0,.28); }
 .toast.error { border-color: rgba(239,68,68,.35); background: #542a2a; }
+.toast-dismiss { flex: 0 0 auto; padding: 0 2px; border: 0; color: inherit; background: transparent; font-size: 20px; line-height: 1; cursor: pointer; }
 #toast-root { position: fixed; z-index: 2000; left: 50%; bottom: 20px; width: min(420px, calc(100% - 32px)); transform: translateX(-50%); }
 .setup-error { min-height: 100vh; display: grid; place-items: center; padding: 24px; text-align: center; }
 .setup-error section { max-width: 480px; padding: 28px 20px; border-radius: 24px; background: var(--forest-2); }
 .setup-error h1 { font-size: 34px; }
 .setup-error p { color: var(--sage); line-height: 1.6; }
 .setup-error code { color: var(--lime); }
+
+.manhunt-panel { border-color: rgba(244,185,66,.28); }
+.manhunt-map-hint { position: absolute; z-index: 700; top: 12px; left: 12px; right: 12px; display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; padding: 11px 12px; border: 1px solid rgba(255,203,87,.8); border-radius: 12px; color: var(--cream); background: rgba(16,37,30,.95); box-shadow: 0 5px 18px rgba(0,0,0,.4); pointer-events: none; }
+.manhunt-map-hint[hidden] { display: none; }
+.manhunt-map-hint strong { color: #ffcb57; font-size: 13px; }
+.manhunt-map-hint span { grid-column: 1; color: var(--cream); font-size: 11px; line-height: 1.4; }
+.manhunt-map-hint button { grid-column: 2; grid-row: 1 / 3; min-height: 36px; padding: 0 10px; border: 1px solid rgba(244,245,237,.25); border-radius: 9px; color: var(--cream); background: var(--forest-3); pointer-events: auto; }
+.manhunt-map-help { margin: 0 !important; padding: 8px 10px; border-left: 3px solid var(--amber); border-radius: 4px; background: rgba(244,185,66,.08); }
+.manhunt-zone-status { margin: -5px 0 2px; color: var(--cream); font-size: 11px; overflow-wrap: anywhere; }
+.manhunt-zone-label { padding: 3px 7px; border: 1px solid #b6e38a; border-radius: 6px; color: #10251e; background: #d7edbd; font-size: 10px; font-weight: 800; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+.manhunt-zone-label::before { display: none; }
+.manhunt-zone-label--base { border-color: #e58719; color: #fff; background: #a64e0c; }
+.manhunt-content { padding: 12px 14px 16px; }
+.manhunt-content > p { margin: 0 0 10px; color: var(--sage); font-size: 12px; line-height: 1.5; }
+.manhunt-content .button { margin-top: 12px; min-height: 48px; }
+.manhunt-config { display: grid; gap: 9px; }
+.manhunt-setup-steps { display: grid; gap: 7px; }
+.manhunt-setup-steps > div { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid rgba(244,245,237,.1); border-radius: 10px; background: rgba(7,24,18,.2); }
+.manhunt-setup-steps > div.is-ready { border-color: rgba(182,227,138,.42); background: rgba(182,227,138,.07); }
+.manhunt-setup-steps strong { font-size: 11px; }
+.manhunt-setup-steps small, .manhunt-gps-status { color: var(--sage); font-size: 10px; }
+.manhunt-setup-steps .is-ready small { color: var(--lime); }
+.manhunt-section-heading { margin: 4px 0 0; font-size: 12px; }
+.manhunt-connection { padding: 8px 10px; border: 1px solid rgba(244,245,237,.1); border-radius: 9px; background: rgba(7,24,18,.2); }
+.manhunt-connection.is-connected { color: var(--lime) !important; }
+.manhunt-connection.is-disconnected { color: #ffe09a !important; }
+.button--danger { color: #fff; background: #8d2929; border: 1px solid rgba(255,154,154,.35); }
+.manhunt-stop { margin-top: 16px; }
+.manhunt-config label, .manhunt-tag label { display: grid; gap: 6px; margin: 3px 0; color: var(--sage); font-size: 11px; }
+.manhunt-config input, .manhunt-tag input { height: 40px; padding: 0 10px; }
+.manhunt-config .small-action { min-height: 38px; }
+.manhunt-player-list { display: grid; gap: 6px; margin: 5px 0; }
+.manhunt-player, .manhunt-tag { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; border: 1px solid rgba(244,245,237,.07); border-radius: 11px; background: rgba(7,24,18,.2); }
+.manhunt-player > span { display: flex; flex-direction: column; gap: 3px; }
+.manhunt-player strong { font-family: "DM Sans"; font-size: 12px; }
+.manhunt-player small, .manhunt-note { color: var(--sage); font-size: 10px; }
+.manhunt-tag label { flex: 1; }
+.manhunt-tag input { width: 110px; letter-spacing: 5px; }
+.manhunt-phase { display: flex; align-items: center; justify-content: space-between; color: var(--lime) !important; font-weight: 700; }
+.manhunt-phase strong { font-size: 19px; }
+.manhunt-code { color: var(--lime); font-family: "Outfit"; font-size: 21px; letter-spacing: 5px; }
+.manhunt-radar-status { padding: 8px; border-radius: 10px; color: var(--cream) !important; background: rgba(99,197,218,.08); }
+.manhunt-warning { padding: 10px; border: 1px solid rgba(244,185,66,.3); border-radius: 10px; color: #ffe09a !important; background: rgba(244,185,66,.1); }
+.manhunt-danger-alert { border-color: rgba(239,68,68,.4); color: #ffb7b7 !important; background: rgba(239,68,68,.13); }
+.manhunt-marker { border: 0; background: transparent; overflow: visible; }
+.manhunt-marker span { display: inline-block; max-width: 108px; padding: 4px 7px; overflow: hidden; border: 1px solid rgba(16,37,30,.8); border-radius: 11px; color: #10251e; background: #d7edbd; box-shadow: 0 2px 6px rgba(0,0,0,.35); font-size: 10px; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
+.manhunt-marker--self span { outline: 2px solid #63c5da; outline-offset: 2px; }
+.manhunt-marker--seeker span { color: #fff; background: #c43e3e; }
+.manhunt-marker--spectator span { color: #fff; background: #687a72; }
+.manhunt-map-picking { cursor: crosshair; }
+.manhunt-radar-ping { animation: manhunt-pulse 1.2s ease-out infinite; }
+.manhunt-danger .leaflet-overlay-pane { animation: danger-pulse .8s ease-in-out infinite alternate; }
+@keyframes manhunt-pulse { from { stroke-opacity: 1; fill-opacity: .8; } to { stroke-opacity: .25; fill-opacity: .2; } }
+@keyframes danger-pulse { from { opacity: 1; } to { opacity: .48; } }
 
 @media (min-height: 800px) {
   .hero { min-height: 440px; }

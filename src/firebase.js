@@ -8,12 +8,19 @@ const config = {
   authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
   databaseURL: env.VITE_FIREBASE_DATABASE_URL,
   projectId: env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: env.VITE_FIREBASE_APP_ID
+  appId: env.VITE_FIREBASE_APP_ID,
+  ...(env.VITE_FIREBASE_STORAGE_BUCKET ? { storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET } : {})
 };
 
-export const isFirebaseConfigured = Object.values(config).every(Boolean);
+export const isFirebaseConfigured = [
+  config.apiKey,
+  config.authDomain,
+  config.databaseURL,
+  config.projectId,
+  config.messagingSenderId,
+  config.appId
+].every(Boolean);
 export const app = isFirebaseConfigured
   ? (getApps()[0] || initializeApp(config))
   : null;

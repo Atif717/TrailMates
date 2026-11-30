@@ -1,6 +1,6 @@
 import 'leaflet/dist/leaflet.css';
 import './style.css';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signOut as firebaseSignOut } from 'firebase/auth';
 import { get, ref } from 'firebase/database';
 import { isFirebaseConfigured, auth, database } from './firebase.js';
 import { ensureAnonymousUser, getOrCreateProfile, saveDisplayName } from './auth.js';
@@ -8,9 +8,14 @@ import { createTeam, joinTeam, listenToTeam, listenToLocations, listenToCheckIns
 import { formatDistance, getLocationFreshness, haversineDistance, startLocationSharing, stopLocationSharing } from './location.js';
 import { createMap, markerIcon, meetingIcon } from './map.js';
 import { sendSos, listenToAlerts, acknowledgeAlert, setCheckIn, setMeetingPoint } from './safety.js';
-import { dashboardSkeleton, escapeHtml, formScreen, landingScreen, lobbyScreen, logo, settingsModal, setupScreen, toast } from './ui.js';
+import { checkpointModal, dashboardSkeleton, escapeHtml, formScreen, landingScreen, lobbyScreen, logo, settingsModal, setupScreen, signedOutScreen, toast } from './ui.js';
+import { createCheckpoint, listenToCheckpoints, listenToCheckpointClaims, listenToMapPings, listenToTeamPhotos, MAP_PINGS, claimCheckpoint, sendMapPing, uploadTeamPhoto } from './adventure.js';
+import { getMemberProgress } from './gamification.js';
+import { startManhunt } from './manhunt.js';
+import { notifyTeamActivity, requestTeamNotifications } from './notifications.js';
 
 const app = document.getElementById('app');
+const SIGNED_OUT_KEY = 'trailmates-signed-out';
 const state = {
   user: null,
   profile: null,
@@ -24,6 +29,23 @@ const state = {
   sharing: false,
   watchId: null,
   currentLocation: null,
+  checkpoints: [],
+  checkpointClaims: {},
+  pings: [],
+  photos: [],
+  seenPingIds: new Set(),
+  seenPhotoIds: new Set(),
+  seenAlertIds: new Set(),
+  hasInitialPingSnapshot: false,
+  hasInitialPhotoSnapshot: false,
+  hasInitialAlertSnapshot: false,
+  checkpointMarkers: {},
+  pingMarkers: {},
+  claimingCheckpoints: new Set(),
+  pingExpiryTimer: null,
+  placingCheckpoint: false,
+  manhuntController: null,
+  inManhunt: false,
   screen: 'landing',
   unsubscribe: []
 };
@@ -33,8 +55,17 @@ function render(html) {
 }
 
 function clearListeners() {
+  if (state.manhuntController) {
+    const controller = state.manhuntController;
+    state.manhuntController = null;
+    controller.exit().catch((error) => toast(`Could not exit Manhunt: ${error.message}`, 'error'));
+  }
   state.unsubscribe.forEach((unsubscribe) => unsubscribe?.());
   state.unsubscribe = [];
+  if (state.pingExpiryTimer !== null) {
+    clearInterval(state.pingExpiryTimer);
+    state.pingExpiryTimer = null;
+  }
 }
 
 function route(screen) {
@@ -124,9 +155,19 @@ function openLobby(team) {
 
 function openDashboard() {
   clearListeners();
-  render(dashboardSkeleton(state.team));
+  state.seenPingIds = new Set();
+  state.seenPhotoIds = new Set();
+  state.seenAlertIds = new Set();
+  state.hasInitialPingSnapshot = false;
+  state.hasInitialPhotoSnapshot = false;
+  state.hasInitialAlertSnapshot = false;
+  state.photos = [];
+  state.screen = 'dashboard';
+  render(dashboardSkeleton(state.team, state.user.uid));
   bindDashboard();
   state.map = createMap('map');
+  state.map.on('click', handleCheckpointMapClick);
+  state.pingExpiryTimer = window.setInterval(renderPingMarkers, 5000);
 
   state.unsubscribe.push(listenToTeam(state.team.id, (team) => {
     if (!team) return;
@@ -141,23 +182,320 @@ function openDashboard() {
     renderCrew();
   }));
   state.unsubscribe.push(listenToAlerts(state.team.id, (alerts) => {
+    if (state.hasInitialAlertSnapshot) {
+      alerts.forEach((alert) => {
+        if (!state.seenAlertIds.has(alert.id) && alert.userId !== state.user.uid) {
+          void notifyActivity({
+            title: 'SOS alert',
+            body: `${alert.displayName || 'A teammate'} needs help. Open TrailMates to view the alert.`,
+            tag: `sos-${alert.id}`
+          });
+        }
+      });
+    } else {
+      state.hasInitialAlertSnapshot = true;
+    }
+    alerts.forEach((alert) => state.seenAlertIds.add(alert.id));
     state.alerts = alerts;
     renderAlerts();
   }));
+  state.unsubscribe.push(listenToCheckpoints(state.team.id, (checkpoints) => {
+    state.checkpoints = checkpoints;
+    renderCheckpoints();
+    checkNearbyCheckpoints();
+  }, (error) => toast(`Could not load checkpoints: ${error.message}`, 'error')));
+  state.unsubscribe.push(listenToCheckpointClaims(state.team.id, (claims) => {
+    state.checkpointClaims = claims;
+    renderCheckpoints();
+    renderProgress();
+    checkNearbyCheckpoints();
+  }, (error) => toast(`Could not load checkpoint claims: ${error.message}`, 'error')));
+  state.unsubscribe.push(listenToMapPings(state.team.id, (pings) => {
+    if (state.hasInitialPingSnapshot) {
+      pings.forEach((ping) => {
+        if (!state.seenPingIds.has(ping.id) && ping.userId !== state.user.uid) {
+          const body = ping.type === 'comment'
+            ? `${ping.displayName || 'A teammate'}: ${ping.comment}`
+            : `${ping.displayName || 'A teammate'}: ${ping.label}`;
+          void notifyActivity({ title: 'Crew update', body, tag: `ping-${ping.id}` });
+        }
+      });
+    } else {
+      state.hasInitialPingSnapshot = true;
+    }
+    pings.forEach((ping) => state.seenPingIds.add(ping.id));
+    trimSeenIds(state.seenPingIds);
+    state.pings = pings;
+    renderPingFeed();
+    renderPingMarkers();
+  }, (error) => toast(`Could not load map pings: ${error.message}`, 'error')));
+  state.unsubscribe.push(listenToTeamPhotos(state.team.id, (photos) => {
+    if (state.hasInitialPhotoSnapshot) {
+      photos.forEach((photo) => {
+        if (!state.seenPhotoIds.has(photo.id) && photo.userId !== state.user.uid) {
+          void notifyActivity({
+            title: 'New trail photo',
+            body: `${photo.displayName || 'A teammate'} shared a photo.`,
+            tag: `photo-${photo.id}`
+          });
+        }
+      });
+    } else {
+      state.hasInitialPhotoSnapshot = true;
+    }
+    photos.forEach((photo) => state.seenPhotoIds.add(photo.id));
+    trimSeenIds(state.seenPhotoIds);
+    state.photos = photos;
+    renderTeamPhotos(photos);
+  }, (error) => toast(`Could not load team photos: ${error.message}`, 'error')));
   renderCrew();
   renderMeetingPoint();
+  renderProgress();
 }
 
 function bindDashboard() {
   document.getElementById('copy-code')?.addEventListener('click', copyInviteCode);
+  document.getElementById('manhunt-toggle')?.addEventListener('click', openManhunt);
   document.getElementById('settings-button')?.addEventListener('click', openSettings);
   document.getElementById('recenter-map')?.addEventListener('click', recenterMap);
   document.getElementById('share-location')?.addEventListener('click', toggleLocationSharing);
   document.getElementById('check-in')?.addEventListener('click', handleCheckIn);
   document.getElementById('sos-button')?.addEventListener('click', handleSos);
+  const photoInput = document.getElementById('trail-photo-input');
+  document.querySelector('[data-ping-camera]')?.addEventListener('click', () => {
+    void openPhotoCamera(photoInput);
+  });
+  photoInput?.addEventListener('change', async (event) => {
+    const [file] = event.currentTarget.files || [];
+    if (!file) return;
+    await shareTeamPhoto(file);
+    event.currentTarget.value = '';
+  });
+  document.getElementById('add-checkpoint')?.addEventListener('click', () => {
+    if (state.team.leaderId !== state.user.uid) return;
+    state.placingCheckpoint = !state.placingCheckpoint;
+    const button = document.getElementById('add-checkpoint');
+    button.textContent = state.placingCheckpoint ? 'Cancel placement' : '＋ Drop one';
+    document.getElementById('checkpoint-hint').textContent = state.placingCheckpoint
+      ? 'Tap the map to place your checkpoint.'
+      : 'Choose a checkpoint, then tap its spot on the map.';
+    if (state.placingCheckpoint) toast('Tap the map where you want to place a checkpoint');
+  });
+  document.querySelectorAll('[data-ping]').forEach((button) => {
+    button.addEventListener('click', () => handleMapPing(button.dataset.ping));
+  });
+  const commentForm = document.getElementById('ping-comment-form');
+  document.querySelector('[data-ping-comment]')?.addEventListener('click', () => {
+    commentForm.hidden = false;
+    commentForm.querySelector('textarea')?.focus();
+  });
+  document.querySelector('[data-ping-comment-cancel]')?.addEventListener('click', () => {
+    commentForm.reset();
+    commentForm.hidden = true;
+  });
+  commentForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const input = form.elements.comment;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      if (await handleMapPing('comment', input.value)) {
+        form.reset();
+        form.hidden = true;
+      }
+    } finally {
+      button.disabled = false;
+    }
+  });
+  const notificationButton = document.getElementById('enable-notifications');
+  updateNotificationButton(notificationButton);
+  notificationButton?.addEventListener('click', async () => {
+    try {
+      const enabled = await requestTeamNotifications();
+      if (!enabled) throw new Error('Notification permission was not granted.');
+      updateNotificationButton(notificationButton);
+      toast('Crew notifications enabled');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  document.getElementById('photo-gallery')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-download-photo]');
+    if (button) void downloadTeamPhoto(button.dataset.downloadPhoto);
+  });
   document.getElementById('alert-history')?.addEventListener('click', () => {
     document.getElementById('active-alert')?.scrollIntoView({ behavior: 'smooth' });
   });
+}
+
+function updateNotificationButton(button) {
+  if (!button) return;
+  if (!('Notification' in window)) {
+    button.disabled = true;
+    button.title = 'Notifications are not supported by this browser';
+    button.setAttribute('aria-label', button.title);
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    button.textContent = '🔔';
+    button.title = 'Crew notifications enabled';
+    button.setAttribute('aria-label', button.title);
+  } else if (Notification.permission === 'denied') {
+    button.textContent = '🔕';
+    button.title = 'Notifications blocked; enable them in browser site settings';
+    button.setAttribute('aria-label', button.title);
+  } else {
+    button.textContent = '🔔';
+    button.title = 'Enable crew notifications';
+    button.setAttribute('aria-label', button.title);
+  }
+}
+
+function trimSeenIds(ids) {
+  while (ids.size > 100) ids.delete(ids.values().next().value);
+}
+
+async function notifyActivity(activity) {
+  const message = `${activity.title}: ${activity.body}`;
+  if (document.visibilityState === 'visible' && document.hasFocus()) {
+    toast(message);
+    return;
+  }
+  try {
+    await notifyTeamActivity(activity);
+  } catch (error) {
+    toast(`Could not display notification: ${error.message}`, 'error');
+  }
+}
+
+async function downloadTeamPhoto(photoId) {
+  const photo = state.photos.find((item) => item.id === photoId);
+  if (!photo) {
+    toast('This photo is no longer available in the team album.', 'error');
+    return;
+  }
+  const button = document.querySelector(`[data-download-photo="${CSS.escape(photoId)}"]`);
+  if (button) button.disabled = true;
+  try {
+    let imageSource = photo.imageData;
+    if (!imageSource?.startsWith('data:image/jpeg;base64,')) {
+      const legacyUrl = new URL(photo.imageUrl || '');
+      if (legacyUrl.protocol !== 'https:' || legacyUrl.hostname !== 'firebasestorage.googleapis.com') {
+        throw new Error('This photo has no downloadable image data.');
+      }
+      imageSource = legacyUrl.href;
+    }
+    const response = await fetch(imageSource);
+    if (!response.ok) throw new Error(`Image conversion failed (${response.status}).`);
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeName = String(photo.displayName || 'teammate').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'teammate';
+    link.href = objectUrl;
+    link.download = `trailmates-${safeName}-${photo.id}.jpg`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  } catch (error) {
+    toast(`Could not download photo: ${error.message}`, 'error');
+  } finally {
+    if (button?.isConnected) button.disabled = false;
+  }
+}
+
+async function openManhunt() {
+  if (state.manhuntController) {
+    toast('Close the current Manhunt panel before opening another one.', 'error');
+    return;
+  }
+  const button = document.getElementById('manhunt-toggle');
+  if (button) button.disabled = true;
+  const resumeSharing = state.sharing;
+  const resumeNormalSharing = () => {
+    if (!resumeSharing || state.screen !== 'dashboard' || state.sharing) return;
+    state.watchId = startLocationSharing(
+      state.user.uid,
+      state.team.id,
+      (location) => {
+        state.currentLocation = location;
+        state.locations[state.user.uid] = location;
+        state.sharing = true;
+        document.getElementById('sharing-status').textContent = 'Sharing live';
+        document.querySelector('#share-location')?.classList.add('active');
+        renderMarkers();
+      },
+      (error) => toast(error.message || 'Unable to access your location.', 'error')
+    );
+  };
+  if (resumeSharing) {
+    try {
+      await stopLocationSharing(state.user.uid, state.team.id);
+      state.sharing = false;
+      state.watchId = null;
+      document.getElementById('sharing-status').textContent = 'Paused for Manhunt';
+      document.querySelector('#share-location')?.classList.remove('active');
+    } catch (error) {
+      if (button) button.disabled = false;
+      toast(`Could not pause normal location sharing: ${error.message}`, 'error');
+      return;
+    }
+  }
+  state.inManhunt = true;
+  if (button) button.hidden = true;
+  const normalShareButton = document.getElementById('share-location');
+  if (normalShareButton) normalShareButton.hidden = true;
+  try {
+    state.manhuntController = await startManhunt({
+      team: state.team,
+      user: state.user,
+      map: state.map,
+      onNotice: toast,
+      onNewGame: () => {
+        window.setTimeout(() => {
+          if (state.screen === 'dashboard' && !state.manhuntController) void openManhunt();
+        }, 0);
+      },
+      onRestoreNormal: () => {
+        state.inManhunt = false;
+        state.markers = {};
+        state.checkpointMarkers = {};
+        state.pingMarkers = {};
+        state.meetingMarker = null;
+        if (state.screen === 'dashboard' && document.getElementById('map') && state.map) {
+          renderMarkers();
+          renderCrew();
+          renderCheckpoints();
+          renderPingMarkers();
+          renderMeetingPoint();
+          state.map.invalidateSize();
+        }
+        resumeNormalSharing();
+        const toggle = document.getElementById('manhunt-toggle');
+        if (toggle) toggle.hidden = Boolean(state.manhuntController);
+        const shareButton = document.getElementById('share-location');
+        if (shareButton) shareButton.hidden = false;
+      },
+      onExit: () => {
+        state.manhuntController = null;
+        state.inManhunt = false;
+        const toggle = document.getElementById('manhunt-toggle');
+        if (toggle) {
+          toggle.hidden = false;
+          toggle.disabled = false;
+        }
+      }
+    });
+    if (button) button.hidden = true;
+  } catch (error) {
+    state.inManhunt = false;
+    resumeNormalSharing();
+    if (button) button.disabled = false;
+    if (button) button.hidden = false;
+    if (normalShareButton) normalShareButton.hidden = false;
+    toast(`Could not open GPS Manhunt: ${error.message}`, 'error');
+  }
 }
 
 function toggleLocationSharing() {
@@ -180,10 +518,353 @@ function toggleLocationSharing() {
       document.getElementById('sharing-status').textContent = 'Sharing live';
       document.querySelector('#share-location')?.classList.add('active');
       renderMarkers();
+      checkNearbyCheckpoints();
     },
     (error) => toast(error.message || 'Unable to access your location.', 'error')
   );
   if (state.watchId !== null) toast('Requesting location permission');
+}
+
+async function handleMapPing(type, comment = '') {
+  try {
+    const ping = await sendMapPing(state.team.id, {
+      uid: state.user.uid,
+      displayName: state.profile.displayName || 'Explorer'
+    }, type, comment);
+    toast(type === 'comment' ? 'Comment shared with your crew' : `${ping.emoji} ${ping.label} ping sent`);
+    return true;
+  } catch (error) {
+    toast(error.message, 'error');
+    return false;
+  }
+}
+
+async function handleCheckpointMapClick(event) {
+  if (!state.placingCheckpoint) return;
+  state.placingCheckpoint = false;
+  setCheckpointHint();
+  document.body.insertAdjacentHTML('beforeend', checkpointModal());
+  document.getElementById('checkpoint-coordinates').textContent =
+    `${event.latlng.lat.toFixed(5)}, ${event.latlng.lng.toFixed(5)}`;
+  document.getElementById('close-checkpoint-modal')?.addEventListener('click', closeCheckpointModal);
+  document.getElementById('checkpoint-modal-backdrop')?.addEventListener('click', (clickEvent) => {
+    if (clickEvent.target.id === 'checkpoint-modal-backdrop') closeCheckpointModal();
+  });
+  document.getElementById('checkpoint-form')?.addEventListener('submit', async (submitEvent) => {
+    submitEvent.preventDefault();
+    const data = new FormData(submitEvent.currentTarget);
+    const title = String(data.get('title') || '').trim();
+    if (!title) return;
+    const submitButton = submitEvent.currentTarget.querySelector('button[type="submit"]');
+    submitButton.disabled = true;
+    try {
+      await createCheckpoint(state.team.id, {
+        uid: state.user.uid,
+        displayName: state.profile.displayName
+      }, {
+        title: title.slice(0, 50),
+        clue: String(data.get('clue') || '').trim().slice(0, 240),
+        latitude: event.latlng.lat,
+        longitude: event.latlng.lng,
+        hidden: data.get('hidden') === 'true'
+      });
+      toast('Checkpoint added. Crew members can claim it within 20 metres.');
+    } catch (error) {
+      toast(`Could not add checkpoint: ${error.message}`, 'error');
+    } finally {
+      closeCheckpointModal();
+    }
+  });
+  document.getElementById('checkpoint-title')?.focus();
+}
+
+function closeCheckpointModal() {
+  document.getElementById('checkpoint-modal-backdrop')?.remove();
+}
+
+function setCheckpointHint() {
+  const hint = document.getElementById('checkpoint-hint');
+  const button = document.getElementById('add-checkpoint');
+  if (button) button.textContent = '＋ Drop one';
+  if (hint) {
+    hint.textContent = state.team.leaderId === state.user.uid
+      ? 'Choose a checkpoint, then tap its spot on the map.'
+      : 'Get within 20 metres to unlock a checkpoint.';
+  }
+}
+
+function checkNearbyCheckpoints() {
+  if (state.inManhunt) return;
+  if (!state.currentLocation || state.checkpoints.length === 0) return;
+  state.checkpoints.forEach((checkpoint) => {
+    if (state.checkpointClaims[checkpoint.id]?.[state.user.uid] || state.claimingCheckpoints.has(checkpoint.id)) return;
+    const distance = haversineDistance(
+      state.currentLocation.latitude,
+      state.currentLocation.longitude,
+      checkpoint.latitude,
+      checkpoint.longitude
+    );
+    if (distance > 20) return;
+
+    state.claimingCheckpoints.add(checkpoint.id);
+    claimCheckpoint(state.team.id, checkpoint, {
+      uid: state.user.uid,
+      displayName: state.profile.displayName || 'Explorer'
+    }).then((claimed) => {
+      if (!claimed) return;
+      state.checkpointClaims[checkpoint.id] = {
+        ...state.checkpointClaims[checkpoint.id],
+        [state.user.uid]: { userId: state.user.uid, displayName: state.profile.displayName, claimedAt: Date.now() }
+      };
+      renderCheckpoints();
+      renderProgress();
+      playCheckpointSound();
+      toast(`Checkpoint unlocked: ${checkpoint.title}${checkpoint.clue ? ` — ${checkpoint.clue}` : ''}`);
+    }).catch((error) => {
+      toast(`Could not claim checkpoint: ${error.message}`, 'error');
+    }).finally(() => {
+      state.claimingCheckpoints.delete(checkpoint.id);
+    });
+  });
+}
+
+function playCheckpointSound() {
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    const context = new AudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(740, context.currentTime);
+    oscillator.frequency.setValueAtTime(990, context.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.12, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.35);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.35);
+    oscillator.addEventListener('ended', () => context.close());
+  } catch {
+    // Audio feedback is optional; the checkpoint unlock still succeeds.
+  }
+}
+
+function renderCheckpoints() {
+  if (state.inManhunt) return;
+  const list = document.getElementById('checkpoint-list');
+  if (!list) return;
+  const activeMarkerIds = new Set();
+  state.checkpoints.forEach((checkpoint) => {
+    const claims = state.checkpointClaims[checkpoint.id] || {};
+    const isDiscovered = checkpoint.visibility !== 'hidden' || Object.keys(claims).length > 0;
+    if (!isDiscovered) return;
+    const latLng = [checkpoint.latitude, checkpoint.longitude];
+    activeMarkerIds.add(checkpoint.id);
+    if (checkpoint.visibility === 'visible' || Object.keys(claims).length > 0) {
+      if (!state.checkpointMarkers[checkpoint.id]) {
+        state.checkpointMarkers[checkpoint.id] = window.L.circleMarker(latLng, {
+          radius: 9,
+          color: '#10251E',
+          weight: 2,
+          fillColor: '#B6E38A',
+          fillOpacity: 0.95
+        }).addTo(state.map).bindPopup(`<strong>${escapeHtml(checkpoint.title)}</strong><br>Checkpoint · 20 m claim radius`);
+      } else {
+        state.checkpointMarkers[checkpoint.id].setLatLng(latLng);
+      }
+    }
+  });
+
+  Object.keys(state.checkpointMarkers).forEach((id) => {
+    if (!activeMarkerIds.has(id)) {
+      state.map.removeLayer(state.checkpointMarkers[id]);
+      delete state.checkpointMarkers[id];
+    }
+  });
+  list.innerHTML = state.checkpoints.map((checkpoint) => {
+    const claims = state.checkpointClaims[checkpoint.id] || {};
+    const discovered = checkpoint.visibility !== 'hidden' || Object.keys(claims).length > 0;
+    const mine = Boolean(claims[state.user.uid]);
+    if (!discovered) {
+      return `<div class="checkpoint-row"><span class="checkpoint-icon">?</span><div><strong>Hidden checkpoint</strong><small>Explore within 20 m to reveal it</small></div><span class="checkpoint-distance">Hidden</span></div>`;
+    }
+    const distance = state.currentLocation
+      ? formatDistance(haversineDistance(state.currentLocation.latitude, state.currentLocation.longitude, checkpoint.latitude, checkpoint.longitude))
+      : 'Location off';
+    const clue = mine && checkpoint.clue ? `<small class="checkpoint-clue">${escapeHtml(checkpoint.clue)}</small>` : '';
+    return `<div class="checkpoint-row"><span class="checkpoint-icon">${mine ? '✓' : '◆'}</span><div><strong>${escapeHtml(checkpoint.title)}</strong><small>${Object.keys(claims).length} claimed${checkpoint.visibility === 'hidden' ? ' · revealed' : ''}</small>${clue}</div><span class="checkpoint-distance">${mine ? 'Found' : distance}</span></div>`;
+  }).join('') || '<p class="empty-note">No checkpoints yet. The leader can drop one on the map.</p>';
+}
+
+function renderProgress() {
+  const xp = document.getElementById('xp-total');
+  const badges = document.getElementById('badge-list');
+  if (!xp || !badges) return;
+  const progress = getMemberProgress(state.checkpointClaims, state.user.uid);
+  xp.textContent = `${progress.xp} XP`;
+  badges.innerHTML = progress.badges.map((badge) => `
+    <div class="badge-card"><span>✦</span><div><strong>${badge.title}</strong><small>${badge.description}</small></div></div>
+  `).join('') || '<p class="empty-note">Find a checkpoint to earn your first badge.</p>';
+}
+
+function renderPingFeed() {
+  const feed = document.getElementById('ping-feed');
+  if (!feed) return;
+  feed.innerHTML = state.pings.slice(0, 4).map((ping) => {
+    const pingDetails = MAP_PINGS[ping.type];
+    if (!pingDetails) return '';
+    const timestamp = new Date(ping.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const comment = ping.type === 'comment' && ping.comment
+      ? `<p class="ping-comment-text">${escapeHtml(ping.comment)}</p>`
+      : '';
+    return `<div class="ping-entry"><span>${pingDetails.emoji}</span><div><strong>${escapeHtml(ping.displayName)} · ${pingDetails.label}</strong>${comment}<small>${timestamp}</small></div></div>`;
+  }).join('') || '<p class="empty-note">Send a quick ping to your crew.</p>';
+}
+
+function renderTeamPhotos(photos) {
+  const gallery = document.getElementById('photo-gallery');
+  if (!gallery) return;
+  gallery.innerHTML = photos.map((photo) => {
+    const timestamp = new Date(photo.createdAt).toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+    return `<article class="photo-card">
+      <img src="${escapeHtml(photo.imageData || photo.imageUrl)}" alt="Trail photo shared by ${escapeHtml(photo.displayName)}" loading="lazy" />
+      <div><strong>${escapeHtml(photo.displayName)}</strong><small>${escapeHtml(timestamp)}</small>
+        <button class="photo-download" type="button" data-download-photo="${escapeHtml(photo.id)}">⬇ Download photo</button>
+      </div>
+    </article>`;
+  }).join('') || '<p class="empty-note">No trail photos yet. Share the first one with your crew.</p>';
+}
+
+async function openPhotoCamera(fileInput) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    fileInput?.click();
+    return;
+  }
+  const cameraButton = document.querySelector('[data-ping-camera]');
+  let stream;
+  try {
+    if (cameraButton) cameraButton.disabled = true;
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1440 } },
+      audio: false
+    });
+    document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop camera-backdrop" id="camera-backdrop">
+      <section class="modal-card camera-modal" role="dialog" aria-modal="true" aria-labelledby="camera-title">
+        <div class="modal-head"><h2 id="camera-title">Take a trail photo</h2><button class="icon-button" id="close-camera" type="button" aria-label="Close camera">×</button></div>
+        <video id="trail-camera-video" autoplay playsinline></video>
+        <div class="camera-controls"><button class="button button--primary" id="capture-trail-photo" type="button">Capture photo</button></div>
+      </section>
+    </div>`);
+    const video = document.getElementById('trail-camera-video');
+    video.srcObject = stream;
+    await video.play();
+
+    const capturedFile = await new Promise((resolve) => {
+      const backdrop = document.getElementById('camera-backdrop');
+      const closeCamera = (file = null) => {
+        stream.getTracks().forEach((track) => track.stop());
+        backdrop?.remove();
+        resolve(file);
+      };
+      document.getElementById('close-camera')?.addEventListener('click', closeCamera, { once: true });
+      backdrop?.addEventListener('click', (event) => {
+        if (event.target === backdrop) closeCamera();
+      }, { once: true });
+      document.getElementById('capture-trail-photo')?.addEventListener('click', () => {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 1440 / Math.max(video.videoWidth, video.videoHeight));
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            closeCamera();
+            toast('Could not capture the photo. Please try again.', 'error');
+            return;
+          }
+          closeCamera(new File([blob], `trail-photo-${Date.now()}.jpg`, { type: 'image/jpeg' }));
+        }, 'image/jpeg', 0.82);
+      }, { once: true });
+    });
+    if (capturedFile) await shareTeamPhoto(capturedFile);
+  } catch (error) {
+    stream?.getTracks().forEach((track) => track.stop());
+    document.getElementById('camera-backdrop')?.remove();
+    toast(`Could not open the camera: ${error.message}`, 'error');
+  } finally {
+    if (cameraButton?.isConnected) cameraButton.disabled = false;
+  }
+}
+
+async function shareTeamPhoto(file) {
+  const button = document.querySelector('[data-ping-camera]');
+  if (button) {
+    button.disabled = true;
+    button.innerHTML = '<span>⏳</span>Uploading…';
+  }
+  try {
+    await uploadTeamPhoto(state.team.id, {
+      uid: state.user.uid,
+      displayName: state.profile.displayName || 'Explorer'
+    }, file);
+    toast('Photo shared with your crew');
+  } catch (error) {
+    toast(`Could not share photo: ${error.message}`, 'error');
+  } finally {
+    if (button?.isConnected) {
+      button.disabled = false;
+      button.innerHTML = '<span>📷</span>Share photo';
+    }
+  }
+}
+
+function renderPingMarkers() {
+  if (!state.map || state.inManhunt) return;
+  const activeByUser = new Map();
+  const now = Date.now();
+  state.pings.forEach((ping) => {
+    if (now - ping.createdAt > 45000 || activeByUser.has(ping.userId)) return;
+    const location = state.locations[ping.userId];
+    const pingDetails = MAP_PINGS[ping.type];
+    if (location && pingDetails) activeByUser.set(ping.userId, { location, pingDetails });
+  });
+
+  activeByUser.forEach(({ location, pingDetails }, userId) => {
+    const latLng = [location.latitude, location.longitude];
+    if (!state.pingMarkers[userId]) {
+      state.pingMarkers[userId] = window.L.marker(latLng, {
+        interactive: false,
+        keyboard: false,
+        icon: window.L.divIcon({
+          className: 'live-ping-marker',
+          html: `<span class="live-ping-bubble">${pingDetails.emoji}</span>`,
+          iconSize: [36, 36],
+          iconAnchor: [18, 54]
+        })
+      }).addTo(state.map);
+    } else {
+      state.pingMarkers[userId].setLatLng(latLng);
+      state.pingMarkers[userId].setIcon(window.L.divIcon({
+        className: 'live-ping-marker',
+        html: `<span class="live-ping-bubble">${pingDetails.emoji}</span>`,
+        iconSize: [36, 36],
+        iconAnchor: [18, 54]
+      }));
+    }
+  });
+
+  Object.entries(state.pingMarkers).forEach(([userId, marker]) => {
+    if (!activeByUser.has(userId)) {
+      state.map.removeLayer(marker);
+      delete state.pingMarkers[userId];
+    }
+  });
 }
 
 async function handleCheckIn() {
@@ -208,7 +889,7 @@ async function handleSos() {
 const markerColors = ['#B6E38A', '#63C5DA', '#F4B942', '#A78BFA', '#FB7185', '#2DD4BF', '#F97316', '#60A5FA'];
 
 function renderMarkers() {
-  if (!state.map) return;
+  if (!state.map || state.inManhunt) return;
   const members = state.team.members || {};
   const uids = Object.keys(members);
   const bounds = [];
@@ -250,6 +931,7 @@ function renderMarkers() {
 }
 
 function renderCrew() {
+  if (state.inManhunt) return;
   const list = document.getElementById('crew-list');
   const count = document.getElementById('crew-count');
   if (!list) return;
@@ -341,12 +1023,17 @@ async function openSettings() {
   });
   document.getElementById('leave-team')?.addEventListener('click', async () => {
     if (!window.confirm('Leave this adventure?')) return;
-    await leaveTeam(state.user, state.team);
-    clearListeners();
-    closeSettings();
-    state.team = null;
-    route('landing');
+    try {
+      await leaveTeam(state.user, state.team);
+      clearListeners();
+      closeSettings();
+      state.team = null;
+      route('landing');
+    } catch (error) {
+      toast(`Could not leave adventure: ${error.message}`, 'error');
+    }
   });
+  document.getElementById('sign-out')?.addEventListener('click', signOutCurrentUser);
 }
 
 function closeSettings() {
@@ -363,13 +1050,8 @@ async function copyInviteCode() {
   }
 }
 
-async function start() {
-  if (!isFirebaseConfigured) {
-    render(`<main class="setup-error"><div class="brand"><strong>TrailMates</strong></div><section><div class="eyebrow">Firebase setup required</div><h1>Connect your Firebase project</h1><p>Add the Firebase environment variables listed in <code>.env.example</code>, enable Anonymous Authentication, create a Realtime Database, and deploy <code>database.rules.json</code>.</p><button class="button button--primary" id="retry-config">Retry setup</button></section></main>`);
-    document.getElementById('retry-config')?.addEventListener('click', () => window.location.reload());
-    return;
-  }
-
+async function startGuestSession() {
+  localStorage.removeItem(SIGNED_OUT_KEY);
   render(setupScreen());
   try {
     state.user = await ensureAnonymousUser();
@@ -393,8 +1075,62 @@ async function start() {
     }
   } catch (error) {
     render(`<main class="setup-error"><section><div class="eyebrow">Connection error</div><h1>Could not connect</h1><p>${escapeHtml(error.message)}</p><button class="button button--primary" id="retry-config">Try again</button></section></main>`);
-    document.getElementById('retry-config')?.addEventListener('click', () => window.location.reload());
+    document.getElementById('retry-config')?.addEventListener('click', () => void startGuestSession());
   }
+}
+
+async function signOutCurrentUser() {
+  if (!window.confirm('Sign out of this anonymous guest account? TrailMates cannot restore this account or its team membership afterward. Continuing again creates a new guest account.')) return;
+  const signOutButton = document.getElementById('sign-out');
+  if (signOutButton) signOutButton.disabled = true;
+  try {
+    if (state.manhuntController) {
+      const controller = state.manhuntController;
+      state.manhuntController = null;
+      await controller.exit();
+    }
+    if (state.team && (state.watchId !== null || state.sharing)) {
+      await stopLocationSharing(state.user.uid, state.team.id);
+    }
+    state.watchId = null;
+    state.sharing = false;
+    clearListeners();
+    state.map?.remove();
+    state.map = null;
+    localStorage.removeItem('trailmates-team-id');
+    localStorage.removeItem('trailmates-display-name');
+    localStorage.setItem(SIGNED_OUT_KEY, 'true');
+    await firebaseSignOut(auth);
+    state.user = null;
+    state.profile = null;
+    state.team = null;
+    closeSettings();
+    render(signedOutScreen());
+    document.getElementById('continue-as-guest')?.addEventListener('click', () => {
+      void startGuestSession();
+    });
+  } catch (error) {
+    localStorage.removeItem(SIGNED_OUT_KEY);
+    if (signOutButton) signOutButton.disabled = false;
+    toast(`Could not sign out: ${error.message}`, 'error');
+  }
+}
+
+async function start() {
+  if (!isFirebaseConfigured) {
+    render(`<main class="setup-error"><div class="brand"><strong>TrailMates</strong></div><section><div class="eyebrow">Firebase setup required</div><h1>Connect your Firebase project</h1><p>Add the Firebase environment variables listed in <code>.env.example</code>, enable Anonymous Authentication, create a Realtime Database, and deploy <code>database.rules.json</code>.</p><button class="button button--primary" id="retry-config">Retry setup</button></section></main>`);
+    document.getElementById('retry-config')?.addEventListener('click', () => window.location.reload());
+    return;
+  }
+
+  if (localStorage.getItem(SIGNED_OUT_KEY) === 'true') {
+    render(signedOutScreen());
+    document.getElementById('continue-as-guest')?.addEventListener('click', () => {
+      void startGuestSession();
+    });
+    return;
+  }
+  await startGuestSession();
 }
 
 let deferredPrompt;
@@ -409,7 +1145,18 @@ window.addEventListener('beforeinstallprompt', (event) => {
 });
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+  window.addEventListener('load', async () => {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    if (hadController) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
+    }
+    try {
+      const registration = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+      await registration.update();
+    } catch (error) {
+      console.warn('TrailMates service worker update failed:', error);
+    }
+  });
 }
 
 window.L = (await import('leaflet')).default;

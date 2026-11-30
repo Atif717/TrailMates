@@ -68,6 +68,130 @@
           ".validate": "!newData.exists() || (newData.child('status').val().matches(/^(safe|not_checked_in)$/) && newData.child('updatedAt').isNumber())"
         }
       }
+    },
+    "teamCheckpoints": {
+      "$teamId": {
+        ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+        "$checkpointId": {
+          ".write": "auth != null && root.child('teams').child($teamId).child('leaderId').val() === auth.uid && (!data.exists() || !newData.exists())",
+          ".validate": "!newData.exists() || (newData.hasChildren(['title', 'clue', 'latitude', 'longitude', 'visibility', 'createdBy', 'createdAt']) && newData.child('title').isString() && newData.child('title').val().length <= 50 && newData.child('clue').isString() && newData.child('clue').val().length <= 240 && newData.child('latitude').isNumber() && newData.child('latitude').val() >= -90 && newData.child('latitude').val() <= 90 && newData.child('longitude').isNumber() && newData.child('longitude').val() >= -180 && newData.child('longitude').val() <= 180 && newData.child('visibility').val().matches(/^(visible|hidden)$/) && newData.child('createdBy').val() === auth.uid && newData.child('createdAt').isNumber())"
+        }
+      }
+    },
+    "checkpointClaims": {
+      "$teamId": {
+        ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+        "$checkpointId": {
+          "$uid": {
+            ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && ((!data.exists() && auth.uid === $uid && root.child('teamCheckpoints').child($teamId).child($checkpointId).exists()) || (!newData.exists() && (auth.uid === $uid || root.child('teams').child($teamId).child('leaderId').val() === auth.uid)))",
+            ".validate": "newData.hasChildren(['userId', 'displayName', 'claimedAt']) && newData.child('userId').val() === auth.uid && newData.child('displayName').isString() && newData.child('claimedAt').isNumber()"
+          }
+        }
+      }
+    },
+    "teamPings": {
+      "$teamId": {
+        ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+        "$pingId": {
+          ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && ((!data.exists() && newData.child('userId').val() === auth.uid) || (!newData.exists() && (data.child('userId').val() === auth.uid || root.child('teams').child($teamId).child('leaderId').val() === auth.uid)))",
+          ".validate": "newData.hasChildren(['type', 'userId', 'displayName', 'emoji', 'label', 'createdAt']) && newData.child('type').val().matches(/^(water|photo|wait|wildlife|comment)$/) && newData.child('displayName').isString() && newData.child('emoji').isString() && newData.child('label').isString() && newData.child('createdAt').isNumber() && ((newData.child('type').val() === 'comment' && newData.child('comment').isString() && newData.child('comment').val().length >= 1 && newData.child('comment').val().length <= 240) || (newData.child('type').val() !== 'comment' && !newData.child('comment').exists()))"
+        }
+      }
+    },
+    "teamPhotos": {
+      "$teamId": {
+        ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+        ".indexOn": ["createdAt", "userId"],
+        "$photoId": {
+          ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && ((!data.exists() && newData.child('userId').val() === auth.uid) || (!newData.exists() && (data.child('userId').val() === auth.uid || root.child('teams').child($teamId).child('leaderId').val() === auth.uid)))",
+          ".validate": "newData.hasChildren(['userId', 'displayName', 'imageData', 'createdAt']) && newData.child('userId').val() === auth.uid && newData.child('displayName').isString() && newData.child('displayName').val().length <= 32 && newData.child('imageData').isString() && newData.child('imageData').val().length <= 330000 && newData.child('imageData').val().matches(/^data:image\\/jpeg;base64,[A-Za-z0-9+/]+=*$/) && newData.child('createdAt').isNumber()"
+        }
+      }
+    },
+    "manhunt": {
+      "$teamId": {
+        "game": {
+          ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+          ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && ((!data.exists() && root.child('teams').child($teamId).child('leaderId').val() === auth.uid) || root.child('manhunt').child($teamId).child('coordinator').child('uid').val() === auth.uid)",
+          ".validate": "newData.hasChildren(['status', 'hostUid', 'config', 'roles', 'displayNames']) && newData.child('status').val().matches(/^(lobby|headstart|hunt|showdown|ended)$/) && newData.child('hostUid').isString() && newData.child('roles').hasChildren() && newData.child('config').hasChildren(['durationMs', 'headStartMs', 'pingIntervalMs']) && newData.child('config').child('durationMs').isNumber() && newData.child('config').child('durationMs').val() >= 300000 && newData.child('config').child('durationMs').val() <= 7200000 && newData.child('config').child('headStartMs').isNumber() && newData.child('config').child('headStartMs').val() >= 0 && newData.child('config').child('headStartMs').val() <= 600000 && newData.child('config').child('pingIntervalMs').isNumber() && newData.child('config').child('pingIntervalMs').val() >= 20000 && newData.child('config').child('pingIntervalMs').val() <= 300000",
+          "roles": {
+            "$uid": {
+              ".validate": "newData.val().matches(/^(seeker|hider|spectator|converting)$/)"
+            }
+          },
+          "displayNames": {
+            "$uid": {
+              ".validate": "newData.isString() && newData.val().length <= 32"
+            }
+          },
+          "config": {
+            "area": {
+              ".validate": "!newData.exists() || (newData.child('type').val() === 'circle' && newData.child('center').child('latitude').isNumber() && newData.child('center').child('latitude').val() >= -90 && newData.child('center').child('latitude').val() <= 90 && newData.child('center').child('longitude').isNumber() && newData.child('center').child('longitude').val() >= -180 && newData.child('center').child('longitude').val() <= 180 && newData.child('radiusM').isNumber() && newData.child('radiusM').val() >= 50 && newData.child('radiusM').val() <= 5000)"
+            },
+            "baseZone": {
+              ".validate": "!newData.exists() || (newData.child('center').child('latitude').isNumber() && newData.child('center').child('latitude').val() >= -90 && newData.child('center').child('latitude').val() <= 90 && newData.child('center').child('longitude').isNumber() && newData.child('center').child('longitude').val() >= -180 && newData.child('center').child('longitude').val() <= 180 && newData.child('radiusM').val() === 15)"
+            }
+          }
+        },
+        "coordinator": {
+          ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+          ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.child('leaseUntil').val() <= now && newData.child('uid').val() === auth.uid) || data.child('uid').val() === auth.uid) && newData.child('uid').val() === auth.uid && newData.child('leaseUntil').isNumber() && newData.child('leaseUntil').val() > now && newData.child('leaseUntil').val() <= now + 20000",
+          ".validate": "newData.hasChildren(['uid', 'leaseUntil']) && newData.child('uid').isString() && newData.child('leaseUntil').isNumber()"
+        },
+        "presence": {
+          ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+            ".validate": "newData.hasChildren(['online', 'updatedAt']) && newData.child('online').isBoolean() && newData.child('updatedAt').isNumber() && (!newData.child('gpsReady').exists() || newData.child('gpsReady').isBoolean()) && (!newData.child('gpsAccuracy').exists() || (newData.child('gpsAccuracy').isNumber() && newData.child('gpsAccuracy').val() >= 0 && newData.child('gpsAccuracy').val() <= 1000))"
+          }
+        },
+        "liveLocations": {
+          "$uid": {
+            ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && (auth.uid === $uid || (root.child('manhunt').child($teamId).child('game').child('status').val().matches(/^(headstart|hunt|showdown)$/) && (root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid || (root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val() === root.child('manhunt').child($teamId).child('game').child('roles').child($uid).val() && root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val().matches(/^(seeker|hider)$/)) || (root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val().matches(/^(hider|converting)$/) && root.child('manhunt').child($teamId).child('game').child('roles').child($uid).val().matches(/^(hider|converting)$/)) || (root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val() === 'seeker' && root.child('manhunt').child($teamId).child('game').child('roles').child($uid).val() === 'hider' && (root.child('manhunt').child($teamId).child('game').child('players').child($uid).child('exposed').val() === true || root.child('manhunt').child($teamId).child('game').child('players').child($uid).child('signalLost').val() === true)) || (root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val() === 'seeker' && root.child('manhunt').child($teamId).child('game').child('roles').child($uid).val() === 'converting'))))",
+            ".write": "auth != null && auth.uid === $uid && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && (!newData.exists() || (root.child('manhunt').child($teamId).child('game').child('status').val().matches(/^(headstart|hunt|showdown)$/) && root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val().matches(/^(seeker|hider|converting)$/)))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['latitude', 'longitude', 'accuracy', 'updatedAt']) && newData.child('latitude').isNumber() && newData.child('latitude').val() >= -90 && newData.child('latitude').val() <= 90 && newData.child('longitude').isNumber() && newData.child('longitude').val() >= -180 && newData.child('longitude').val() <= 180 && newData.child('accuracy').isNumber() && newData.child('accuracy').val() >= 0 && newData.child('accuracy').val() <= 1000 && newData.child('updatedAt').isNumber())"
+          }
+        },
+        "privateCodes": {
+          "$uid": {
+            ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && (auth.uid === $uid || root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid)",
+            ".write": "auth != null && auth.uid === $uid && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val() === 'hider' && !data.exists()",
+            ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}$/)"
+          }
+        },
+        "pings": {
+          "latest": {
+            ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && (root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid || (root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val() === 'seeker' && data.child('expiresAt').val() > now))",
+            ".write": "auth != null && root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid",
+            ".validate": "newData.hasChildren(['createdAt', 'expiresAt']) && (!newData.child('locations').exists() || newData.child('locations').hasChildren()) && newData.child('createdAt').isNumber() && newData.child('expiresAt').isNumber() && newData.child('expiresAt').val() > now && newData.child('expiresAt').val() <= now + 15000"
+          }
+        },
+        "tagRequests": {
+          ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid",
+          "$hiderUid": {
+            "$requestId": {
+              ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && (root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid || data.child('requestedBy').val() === auth.uid)",
+              ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && ((root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid && !newData.exists()) || (!data.exists() && newData.child('requestedBy').val() === auth.uid && root.child('manhunt').child($teamId).child('game').child('status').val().matches(/^(hunt|showdown)$/) && root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val() === 'seeker' && root.child('manhunt').child($teamId).child('game').child('roles').child($hiderUid).val() === 'hider'))",
+              ".validate": "newData.hasChildren(['requestedBy', 'code', 'requestedAt']) && newData.child('requestedBy').val() === auth.uid && newData.child('code').isString() && newData.child('code').val().matches(/^[0-9]{4}$/) && newData.child('requestedAt').isNumber()"
+            }
+          }
+        },
+        "caughtRequests": {
+          ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && (auth.uid === $uid || root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid)",
+            ".write": "auth != null && root.child('teams').child($teamId).child('members').child(auth.uid).exists() && ((auth.uid === $uid && root.child('manhunt').child($teamId).child('game').child('status').val().matches(/^(headstart|hunt|showdown)$/) && root.child('manhunt').child($teamId).child('game').child('roles').child(auth.uid).val() === 'hider') || (root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid && !newData.exists()))",
+            ".validate": "newData.hasChildren(['requestedAt']) && newData.child('requestedAt').isNumber()"
+          }
+        },
+        "dangerAlerts": {
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid && root.child('teams').child($teamId).child('members').child(auth.uid).exists()",
+            ".write": "auth != null && root.child('manhunt').child($teamId).child('game').child('hostUid').val() === auth.uid",
+            ".validate": "newData.hasChildren(['active', 'updatedAt', 'expiresAt']) && newData.child('active').isBoolean() && newData.child('updatedAt').isNumber() && newData.child('expiresAt').isNumber()"
+          }
+        }
+      }
     }
   }
 }

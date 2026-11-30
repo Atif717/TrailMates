@@ -7,14 +7,41 @@ export function logo(compact = false) {
   </div>`;
 }
 
+const activeToasts = new Map();
+const toastTimers = new WeakMap();
+
 export function toast(message, type = '') {
   const root = document.getElementById('toast-root');
   if (!root) return;
+  const key = `${type}\0${message}`;
+  const existing = activeToasts.get(key);
+  if (existing) {
+    clearTimeout(toastTimers.get(existing));
+    existing.remove();
+  }
   const item = document.createElement('div');
   item.className = `toast ${type}`;
-  item.textContent = message;
+  item.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  const text = document.createElement('span');
+  text.textContent = message;
+  item.append(text);
+  const dismiss = () => {
+    clearTimeout(toastTimers.get(item));
+    item.remove();
+    if (activeToasts.get(key) === item) activeToasts.delete(key);
+  };
+  if (type === 'error') {
+    const closeButton = document.createElement('button');
+    closeButton.className = 'toast-dismiss';
+    closeButton.type = 'button';
+    closeButton.setAttribute('aria-label', 'Dismiss notification');
+    closeButton.textContent = '×';
+    closeButton.addEventListener('click', dismiss);
+    item.append(closeButton);
+  }
+  activeToasts.set(key, item);
   root.appendChild(item);
-  setTimeout(() => item.remove(), 4200);
+  toastTimers.set(item, setTimeout(dismiss, 4200));
 }
 
 export function setupScreen() {
@@ -30,6 +57,18 @@ export function setupScreen() {
         <div class="permission-note"><span>◉</span><div><strong>Location permission comes later</strong><small>You decide when TrailMates starts sharing.</small></div></div>
         <button class="button button--primary" type="submit">Continue <span>→</span></button>
       </form>
+    </section>
+  </main>`;
+}
+
+export function signedOutScreen() {
+  return `<main class="auth-shell">
+    ${logo()}
+    <section class="setup-card">
+      <div class="eyebrow">Signed out</div>
+      <h1>Welcome back</h1>
+      <p>TrailMates uses anonymous guest accounts. Continue to start a new guest session on this device. Your previous guest account cannot be restored, and its team membership will not transfer to the new guest.</p>
+      <button class="button button--primary" id="continue-as-guest" type="button">Continue as guest <span>→</span></button>
     </section>
   </main>`;
 }
@@ -107,18 +146,52 @@ export function lobbyScreen(team) {
   </main>`;
 }
 
-export function dashboardSkeleton(team) {
+export function dashboardSkeleton(team, userId) {
   return `<main class="dashboard-shell">
-    <nav class="dashboard-nav">${logo(true)}<div class="nav-actions"><button class="icon-button" id="alert-history" title="Alerts">!</button><button class="icon-button" id="settings-button" title="Settings">⚙</button></div></nav>
+    <nav class="dashboard-nav">${logo(true)}<div class="nav-actions"><button class="icon-button" id="enable-notifications" type="button" aria-label="Enable crew notifications" title="Enable crew notifications">🔔</button><button class="icon-button" id="alert-history" title="Alerts">!</button><button class="icon-button" id="settings-button" title="Settings">⚙</button></div></nav>
     <header class="adventure-head">
       <div><div class="eyebrow">Live adventure</div><h1>${escapeHtml(team.name)}</h1></div>
-      <button class="code-pill" id="copy-code">⌗ ${escapeHtml(team.inviteCode)}</button>
+      <div class="adventure-head-actions"><button class="small-action" id="manhunt-toggle">GPS Manhunt</button><button class="code-pill" id="copy-code">⌗ ${escapeHtml(team.inviteCode)}</button></div>
     </header>
     <div id="active-alert"></div>
     <section class="map-card"><div id="map"></div><button class="recenter-button" id="recenter-map" title="Recenter">◎</button></section>
     <section class="dashboard-actions">
       <button class="action-button" id="share-location"><span class="action-icon">◎</span><span><strong>Share location</strong><small id="sharing-status">Start tracking</small></span></button>
       <button class="action-button" id="check-in"><span class="action-icon">✓</span><span><strong>I'm safe</strong><small id="checkin-status">Not checked in</small></span></button>
+    </section>
+    <section class="panel ping-panel">
+      <div class="panel-heading"><h2>Quick pings</h2><span class="status-chip">Crew only</span></div>
+      <div class="ping-actions">
+        <button class="ping-button" data-ping="water"><span>💧</span>Water</button>
+        <button class="ping-button" data-ping="photo"><span>📸</span>Photo op</button>
+        <button class="ping-button" data-ping="wait"><span>✋</span>Wait up</button>
+        <button class="ping-button" data-ping="wildlife"><span>🦌</span>Wildlife</button>
+        <button class="ping-button" data-ping-camera><span>📷</span>Share photo</button>
+      </div>
+      <button class="comment-ping-button" data-ping-comment type="button"><span aria-hidden="true">💬</span> Comment to crew</button>
+      <form class="ping-comment-form" id="ping-comment-form" hidden>
+        <textarea id="ping-comment" name="comment" aria-label="Comment to share with your crew" maxlength="240" rows="2" placeholder="Write a comment for your crew…" required></textarea>
+        <div class="ping-comment-actions">
+          <button class="small-action" type="button" data-ping-comment-cancel>Cancel</button>
+          <button class="small-action" type="submit">Send comment</button>
+        </div>
+      </form>
+      <div class="ping-feed" id="ping-feed"></div>
+    </section>
+    <section class="panel photo-panel">
+      <div class="panel-heading"><h2>Trail photos</h2><span class="status-chip">Crew album</span></div>
+      <p class="panel-hint">Compressed photos are shared with everyone in this adventure. Up to 3 recent photos per teammate.</p>
+      <input class="photo-file-input" id="trail-photo-input" type="file" accept="image/*" capture="environment" />
+      <div class="photo-gallery" id="photo-gallery" aria-live="polite"></div>
+    </section>
+    <section class="panel checkpoint-panel">
+      <div class="panel-heading"><h2>Trail checkpoints</h2>${team.leaderId === userId ? '<button class="small-action" id="add-checkpoint">＋ Drop one</button>' : ''}</div>
+      <p class="panel-hint" id="checkpoint-hint">${team.leaderId === userId ? 'Choose a checkpoint, then tap its spot on the map.' : 'Get within 20 metres to unlock a checkpoint.'}</p>
+      <div class="checkpoint-list" id="checkpoint-list"></div>
+    </section>
+    <section class="panel progress-panel">
+      <div class="panel-heading"><h2>Your trail progress</h2><span class="xp-total" id="xp-total">0 XP</span></div>
+      <div class="badge-list" id="badge-list"></div>
     </section>
     <section class="panel crew-panel">
       <div class="panel-heading"><h2>Crew</h2><span class="status-chip" id="crew-count">0 online</span></div>
@@ -136,6 +209,25 @@ export function settingsModal(team) {
         <label for="edit-name">Display name</label><input id="edit-name" name="displayName" maxlength="32" />
         ${team.leaderId ? `<label for="separation-threshold">Separation warning <span>(metres)</span></label><input id="separation-threshold" name="threshold" type="number" min="100" max="10000" value="${team.separationThreshold || 500}" />` : ''}
         <button class="button button--outline" type="button" id="leave-team">Leave adventure</button>
+        <button class="button button--outline" type="button" id="sign-out">Sign out</button>
+      </form>
+    </section>
+  </div>`;
+}
+
+export function checkpointModal() {
+  return `<div class="modal-backdrop" id="checkpoint-modal-backdrop">
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="checkpoint-modal-title">
+      <div class="modal-head"><h2 id="checkpoint-modal-title">New checkpoint</h2><button class="icon-button" id="close-checkpoint-modal" type="button" aria-label="Close">×</button></div>
+      <p class="panel-hint">Crew members can claim this checkpoint when their shared location is within 20 metres.</p>
+      <form id="checkpoint-form">
+        <label for="checkpoint-title">Checkpoint name</label>
+        <input id="checkpoint-title" name="title" maxlength="50" required placeholder="Lookout point" />
+        <label for="checkpoint-clue">Clue <span>(optional)</span></label>
+        <input id="checkpoint-clue" name="clue" maxlength="240" placeholder="Look for the old trail marker" />
+        <label class="checkbox-label"><input type="checkbox" name="hidden" value="true" /> Hide its map marker until someone finds it</label>
+        <div class="checkpoint-coordinates" id="checkpoint-coordinates"></div>
+        <button class="button button--primary" type="submit">Save checkpoint</button>
       </form>
     </section>
   </div>`;
